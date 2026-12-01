@@ -103,6 +103,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bs58"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -577,9 +586,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-core"
-version = "0.4.2"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4029a88ea72058a2814236dfc690f429dccae4584ae75417050eb4ca74b93a2e"
+checksum = "2d3269b51d4c31ec7e8d44af3ce9dee5f0dbc34940080475729c1e1eae01a10f"
 dependencies = [
  "async-trait",
  "blake3",
@@ -594,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "ikigai-log"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -611,9 +620,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-rdf"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0eaadbfc741317b875ecd58a46a9073b7a9458c0f1e19258478dd5b4fe7882b"
+checksum = "1f8e6a61d5269202f265ee7f2bd3acdefa971082135e7014d2721814e86ac3d5"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -623,16 +632,18 @@ dependencies = [
  "oxrdfio",
  "oxttl",
  "quick-xml",
+ "spargebra",
 ]
 
 [[package]]
 name = "ikigai-sign"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a914d6dfea9a4a005d8dd795a623f658f803cb36deed0150531e947f3e97fb5f"
+checksum = "88e1050c19f15e936ee5f7adf69cec60ce10e2b5e3cf3c10b0ea218b55f176bf"
 dependencies = [
  "async-trait",
  "base64",
+ "bs58",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.2.17",
@@ -647,9 +658,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-sparql"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8cda71f25115013d2aa0301c89d0e1445fc1b1a4aeb53aaadf60c818c19255d"
+checksum = "713bbca5ee92cc5780180099d450d8f0cc09e1c2ea84b5ff9f5c3bbecd1009cc"
 dependencies = [
  "async-trait",
  "ikigai-core",
@@ -663,9 +674,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-store"
-version = "0.6.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2380b8c65b9717fe4ce8ef0e268b0b2ca7b642c87cfcca608dad50870668c6dc"
+checksum = "1f6cc4cf7174cdc13990fdf74c90828b75701a67e410f21195cfb63e27fa4723"
 dependencies = [
  "async-trait",
  "futures",
@@ -681,9 +692,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-vocab"
-version = "0.4.2"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e2d3833943dc76c6046155e400afeba369f599dff3515127325285ac78b3767"
+checksum = "79551df851b1b697a9789c48118087e9556e2d49bb2d6897c1cfb06f2a3c3275"
 dependencies = [
  "ikigai-core",
  "serde_json",
@@ -1470,6 +1481,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "toml"

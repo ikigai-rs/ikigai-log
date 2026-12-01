@@ -3,7 +3,7 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
-## Unreleased
+## 0.15.0
 
 ### Added
 
@@ -18,6 +18,8 @@ with the first release that changes a public name.
   `Finding::ShortOfExpectedLength`.
 
 ### Changed
+
+- Moved to ikigai-core 0.5.7 (ledger #4631), with the core 0.5 cascade.
 
 - `ChainReport` gains `expected` and `findings`, and `SegmentReport` gains `seal_hashes` (every
   seal's hash, so a published head is found anywhere in a chain that grew past it). Code that
