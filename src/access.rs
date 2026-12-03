@@ -4,7 +4,7 @@
 //! hash-chained segment as everything else the process logs:
 //!
 //! ```text
-//! 2026-11-10T22:41:06.120Z log:Access urn:cms:page:home door=web verb=GET outcome=ok bytes=5120 dur=12 principal=urn:agent:alice credential=https://ikigai-rs.dev/ns/log#passkey grant=urn:grant:cms:read q=lang=en
+//! 2026-11-10T22:41:06.120Z log:Access urn:cms:page:home door=web verb=GET outcome=ok bytes=5120 dur=12 wait=3 principal=urn:agent:alice credential=https://ikigai-rs.dev/ns/log#passkey grant=urn:grant:cms:read q=lang=en
 //! ```
 //!
 //! A refused request can also say which capability it lacked, when the door
@@ -29,6 +29,14 @@
 //! holds one tracer for the whole process, and a principal on it would credit
 //! every tenant's work to one of them.
 //!
+//! ## Store queueing
+//!
+//! Wrap the per-request tracer with [`WaitTally::around`], issue the request,
+//! and pass its `waited_ms()` to [`Access::wait_ms`] when present. `wait=`
+//! sums store evaluation queue times in milliseconds, and can exceed `dur=`
+//! when evaluations run concurrently. Zero means a report arrived; an absent
+//! column means nothing reported. [`WaitTally::new`] collects without logging.
+//!
 //! ## What is never written
 //!
 //! The rules are this helper's, so no host has to remember them:
@@ -49,9 +57,9 @@
 //! [`CUT_MARKER`], `…`. Percent-encoding never writes `…`, so a `…` in one of
 //! these columns is always a cut and never part of a value.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use ikigai_core::Clock;
+use ikigai_core::{Clock, TraceEvent, Tracer};
 
 use crate::endpoints::LogHandle;
 use crate::line::{is_iri, shown, Entry, Timestamp};
@@ -59,6 +67,55 @@ use crate::tool_call::Session;
 use crate::tracer::{bare_iri_column, ColumnRefusal, LogTracer, Principal, ANONYMOUS_PRINCIPAL};
 use crate::vocabulary::{ACCESS_CLASS, PRINCIPAL_KEY, SESSION_KEY};
 use crate::WriteError;
+
+/// The store queueing trace note and its log column.
+pub const WAIT_KEY: &str = "wait";
+
+/// Sums reported evaluation queue times for one traced request.
+///
+/// Invalid notes are ignored. If the sum exceeds `u64::MAX`, it saturates.
+/// Wrap a logging tracer with [`Self::around`] to preserve every event.
+#[derive(Default)]
+pub struct WaitTally {
+    total: Mutex<Option<u64>>,
+    inner: Option<Arc<dyn Tracer>>,
+}
+
+impl WaitTally {
+    /// Collect waits without forwarding events.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Collect waits and forward every event to `inner`.
+    pub fn around(inner: Arc<dyn Tracer>) -> Self {
+        Self {
+            total: Mutex::new(None),
+            inner: Some(inner),
+        }
+    }
+
+    /// The total in milliseconds, or `None` if no valid wait was reported.
+    pub fn waited_ms(&self) -> Option<u64> {
+        *self.total.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Tracer for WaitTally {
+    fn record(&self, event: TraceEvent) {
+        for (key, value) in &event.notes {
+            if key == WAIT_KEY {
+                if let Ok(ms) = value.parse::<u64>() {
+                    let mut total = self.total.lock().unwrap_or_else(|e| e.into_inner());
+                    *total = Some(total.unwrap_or(0).saturating_add(ms));
+                }
+            }
+        }
+        if let Some(inner) = &self.inner {
+            inner.record(event);
+        }
+    }
+}
 
 /// The longest a free-text column or the subject of a `log:Access` line is
 /// written, in bytes, before it is cut and marked with [`CUT_MARKER`].
@@ -296,6 +353,7 @@ pub struct Access {
     caller: Caller,
     bytes: Option<u64>,
     duration_ms: Option<u64>,
+    wait_ms: Option<u64>,
     grant: Option<Grant>,
     arguments: Vec<(String, String)>,
     needs: Vec<String>,
@@ -326,6 +384,7 @@ impl Access {
             caller,
             bytes: None,
             duration_ms: None,
+            wait_ms: None,
             grant: None,
             arguments: Vec::new(),
             needs: Vec::new(),
@@ -344,6 +403,13 @@ impl Access {
     #[must_use]
     pub fn duration_ms(mut self, duration_ms: u64) -> Access {
         self.duration_ms = Some(duration_ms);
+        self
+    }
+
+    /// The sum of reported store evaluation queue times, in milliseconds.
+    #[must_use]
+    pub fn wait_ms(mut self, wait_ms: u64) -> Access {
+        self.wait_ms = Some(wait_ms);
         self
     }
 
@@ -411,6 +477,9 @@ impl Access {
         }
         if let Some(duration) = self.duration_ms {
             entry = entry.with("dur", duration.to_string());
+        }
+        if let Some(wait) = self.wait_ms {
+            entry = entry.with(WAIT_KEY, wait.to_string());
         }
         entry = entry
             .with(PRINCIPAL_KEY, self.caller.principal())

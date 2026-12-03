@@ -180,9 +180,9 @@ mod writer;
 mod tests;
 
 pub use access::{
-    is_withheld, Access, AccessError, AccessLog, Caller, Credential, Grant, ANONYMOUS_CREDENTIAL,
-    CLIENT_CERTIFICATE_CREDENTIAL, CUT_MARKER, DENIED_OUTCOME, MAX_FIELD, MAX_GRANT_LEN,
-    PASSKEY_CREDENTIAL, SOCKET_OWNER_CREDENTIAL, WITHHELD_ARGUMENTS,
+    is_withheld, Access, AccessError, AccessLog, Caller, Credential, Grant, WaitTally,
+    ANONYMOUS_CREDENTIAL, CLIENT_CERTIFICATE_CREDENTIAL, CUT_MARKER, DENIED_OUTCOME, MAX_FIELD,
+    MAX_GRANT_LEN, PASSKEY_CREDENTIAL, SOCKET_OWNER_CREDENTIAL, WAIT_KEY, WITHHELD_ARGUMENTS,
 };
 pub use chain::{
     head_of, split_signature, tagged, verify_chain, verify_chain_to, verify_segment, Chain,
