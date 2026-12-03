@@ -754,7 +754,7 @@ column declared in `vocabulary.ttl`, so a segment transrepts with no host-specif
 parsing:
 
 ```
-2026-11-10T22:41:06.120Z log:Access urn:cms:page:home seq=7 door=web verb=GET outcome=ok bytes=5120 dur=12 principal=urn:agent:alice credential=https://ikigai-rs.dev/ns/log#passkey grant=urn:grant:cms:read q=lang=en
+2026-11-10T22:41:06.120Z log:Access urn:cms:page:home seq=7 door=web verb=GET outcome=ok bytes=5120 dur=12 wait=3 principal=urn:agent:alice credential=https://ikigai-rs.dev/ns/log#passkey grant=urn:grant:cms:read q=lang=en
 ```
 
 | column | property | holds |
@@ -765,6 +765,7 @@ parsing:
 | `outcome=` | `log:outcome` | `ok`, or one error-kind token |
 | `bytes=` | `log:byteCount` | bytes sent back |
 | `dur=` | `log:durationMs` | milliseconds |
+| `wait=` | `log:waitMs` | reported store evaluation queue times in milliseconds, summed |
 | `principal=` | `log:onBehalfOf` | the authenticated principal, or `anon` |
 | `credential=` | `log:credentialKind` | `log:passkey`, `log:clientCertificate`, `log:socketOwner` or `log:anonymous`, as an IRI |
 | `grant=` | `log:grant` | the grant that authorized the call, as an IRI |
@@ -779,6 +780,11 @@ doors.record(&Access::new(started, subject, "wire", "SOURCE", "ok", caller)
     .bytes(answer.bytes.len() as u64)
     .duration_ms(elapsed))?;
 ```
+
+Wrap the per-request tracer in `WaitTally::around` and pass `waited_ms()` to
+`Access::wait_ms` when it returns `Some`. `wait=0` means an evaluation reported
+zero; an absent column means nothing reported. Concurrent evaluations can make
+the sum exceed `dur=`. `WaitTally::new()` collects without writing resolutions.
 
 A refusal can name the scope that was missing, so a caller that used an old
 spelling of a scope can be told apart from any other refusal:

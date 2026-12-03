@@ -11,8 +11,7 @@
 //!    to the door?** ([`a_trace_note_reaches_the_per_request_tracer_from_every_sub_request`]).
 //!    `Invocation::trace_note` on a sub-request reaches the tracer the door
 //!    handed `Kernel::issue_traced`, summed over the request's reads, with no
-//!    new kernel concept; and today it lands on the `log:Resolution` line as an
-//!    undeclared column, which is why the vocabulary needs a term.
+//!    new kernel concept; it also lands on each `log:Resolution` line.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -24,8 +23,8 @@ use ikigai_core::{
     Representation, Request, Time, TraceEvent, Tracer, Verb,
 };
 use ikigai_log::{
-    AccessLog, Caller, ClosureSink, Entry, Header, Line, LogConfig, LogHandle, Vocabulary,
-    RESOLUTION_CLASS,
+    Access, AccessLog, Caller, ClosureSink, Entry, Header, Line, LogConfig, LogHandle, Timestamp,
+    Vocabulary, WaitTally, RESOLUTION_CLASS, WAIT_KEY,
 };
 use ikigai_store::budget::{EvaluationBudget, TimeBudget};
 
@@ -138,15 +137,19 @@ fn kernel() -> Kernel {
     let page = AsyncFnEndpoint::new("probePage", |inv| {
         Box::pin(async move {
             inv.issue(get("urn:probe:read:a")).await?;
-            inv.issue(get("urn:probe:read:b")).await?;
+            inv.issue(get("urn:probe:nested")).await?;
             Ok(Representation::new(
                 ReprType::new("text/plain"),
                 b"page".to_vec(),
             ))
         })
     });
+    let nested = AsyncFnEndpoint::new("nested", |inv| {
+        Box::pin(async move { inv.issue(get("urn:probe:read:b")).await })
+    });
     let space = EndpointSpace::new()
         .bind(Exact::new("urn:probe:page"), page)
+        .bind(Exact::new("urn:probe:nested"), nested)
         .bind(Exact::new("urn:probe:read:a"), read("probeReadA", "7"))
         .bind(Exact::new("urn:probe:read:b"), read("probeReadB", "5"));
     Kernel::new(Arc::new(space)).with_clock(Arc::new(Fixed(T0)))
@@ -176,7 +179,7 @@ fn a_trace_note_reaches_the_per_request_tracer_from_every_sub_request() {
 }
 
 #[test]
-fn a_wait_note_lands_on_the_resolution_line_undeclared_today() {
+fn a_wait_tally_forwards_every_resolution_and_declares_the_note() {
     let config = LogConfig::default()
         .with_instance("bug:probe")
         .with_level("debug")
@@ -194,13 +197,16 @@ fn a_wait_note_lands_on_the_resolution_line_undeclared_today() {
         )
         .expect("the segment opens");
     let doors = AccessLog::new(Arc::clone(&handle), Arc::new(Fixed(T0)));
+    let tally = Arc::new(WaitTally::around(doors.tracer_for(&Caller::Anonymous)));
+    assert_eq!(tally.waited_ms(), None);
     futures::executor::block_on(kernel().issue_traced(
         get("urn:probe:page"),
         &Capability::scoped(Vec::<String>::new()),
-        doors.tracer_for(&Caller::Anonymous),
+        tally.clone(),
     ))
     .expect("it resolves");
 
+    assert_eq!(tally.waited_ms(), Some(12));
     let mut text = lines.lock().unwrap().join("\n");
     text.push('\n');
     let (header, _) = Header::parse(&text).expect("the header parses");
@@ -212,6 +218,7 @@ fn a_wait_note_lands_on_the_resolution_line_undeclared_today() {
             _ => None,
         })
         .collect();
+    assert_eq!(resolutions.len(), 4, "all events reach the wrapped tracer");
     let wait_of = |subject: &str| {
         resolutions
             .iter()
@@ -222,9 +229,47 @@ fn a_wait_note_lands_on_the_resolution_line_undeclared_today() {
     assert_eq!(wait_of("urn:probe:read:b").as_deref(), Some("5"));
     assert_eq!(wait_of("urn:probe:page"), None, "the page noted nothing");
 
-    // No term binds `wait` yet: the transreptor flags it rather than guess.
-    assert!(
-        Vocabulary::shared_builtin().key("wait").is_none(),
-        "`wait` is undeclared until the vocabulary gains log:slotWaitMs"
+    assert_eq!(WAIT_KEY, "wait", "the store probe's note key");
+    assert!(Vocabulary::shared_builtin().key(WAIT_KEY).is_some());
+}
+
+#[test]
+fn zero_and_missing_notes_stay_distinct_and_invalid_notes_are_ignored() {
+    let tally = Arc::new(WaitTally::new());
+    let access = || {
+        Access::new(
+            Timestamp::from_millis(T0),
+            "urn:test:zero",
+            "web",
+            "GET",
+            "ok",
+            Caller::Anonymous,
+        )
+    };
+    assert_eq!(tally.waited_ms(), None);
+    assert_eq!(access().entry().unwrap().get(WAIT_KEY), None);
+    let endpoint = FnEndpoint::new("notes", |inv| {
+        inv.trace_note("wait", "invalid");
+        inv.trace_note("wait", "-1");
+        inv.trace_note("wait", "0");
+        Ok(Representation::new(ReprType::new("text/plain"), vec![]))
+    });
+    let kernel = Kernel::new(Arc::new(
+        EndpointSpace::new().bind(Exact::new("urn:test:zero"), endpoint),
+    ));
+    futures::executor::block_on(kernel.issue_traced(
+        get("urn:test:zero"),
+        &Capability::scoped(Vec::<String>::new()),
+        tally.clone(),
+    ))
+    .unwrap();
+    assert_eq!(tally.waited_ms(), Some(0));
+    assert_eq!(
+        access()
+            .wait_ms(tally.waited_ms().unwrap())
+            .entry()
+            .unwrap()
+            .get(WAIT_KEY),
+        Some("0")
     );
 }

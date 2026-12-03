@@ -3,6 +3,14 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## 0.15.1
+
+### Added
+
+- Optional `wait=` on door lines, `log:waitMs` in the vocabulary, and `WaitTally`
+  to sum store evaluation queueing notes for a traced request (ledger #4727).
+  A reported zero is distinct from no report; concurrent waits can exceed `dur=`.
+
 ## 0.15.0
 
 ### Added

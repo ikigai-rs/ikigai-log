@@ -129,6 +129,7 @@ fn a_door_line_round_trips_to_turtle_with_every_key_declared() {
     let access = Access::new(at(T0 + 5), "urn:cms:page:home", "web", "GET", "ok", alice())
         .bytes(5120)
         .duration_ms(12)
+        .wait_ms(3)
         .grant(Grant::new("urn:grant:cms:read").unwrap())
         .argument("lang", "en")
         .argument("view", "two words&more");
@@ -150,6 +151,7 @@ fn a_door_line_round_trips_to_turtle_with_every_key_declared() {
             "outcome",
             "bytes",
             "dur",
+            "wait",
             "principal",
             "credential",
             "grant",
@@ -174,6 +176,7 @@ fn a_door_line_round_trips_to_turtle_with_every_key_declared() {
         ("outcome", Some("ok")),
         ("byteCount", Some("5120")),
         ("durationMs", Some("12")),
+        ("waitMs", Some("3")),
         ("onBehalfOf", None),
         ("credentialKind", None),
         ("grant", None),
@@ -188,6 +191,8 @@ fn a_door_line_round_trips_to_turtle_with_every_key_declared() {
         };
         assert!(holds, "log:{property}: {:?}", found[0]);
     }
+    assert!(matches!(objects(&triples, &node, &log("waitMs"))[0],
+        Term::Literal(l) if l.datatype().as_str() == "http://www.w3.org/2001/XMLSchema#integer"));
     assert_eq!(
         objects(&triples, &node, &log("credentialKind")),
         [&Term::NamedNode(
