@@ -85,3 +85,10 @@ ikigai-sparql = "0.7.0"
 # crate binds, every action each declares, every checkable rule at once.
 #
 ikigai-conformance = "0.16.0"
+
+# The probe for ledger #4721 (`tests/probe_4721_access_wait.rs`): that a read's wait
+# for one of the store's evaluation slots is inside the time its caller measures, and
+# nothing the caller gets back says how much. That needs the real slot accounting, so
+# the real `EvaluationBudget`; default features only (in memory, no RocksDB), and
+# oxigraph is already in the test graph through ikigai-sparql. Dev-only.
+ikigai-store = "0.7.1"
