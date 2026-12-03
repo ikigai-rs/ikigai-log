@@ -1,8 +1,7 @@
 # Design: a `wait=` column on the door line, slot queueing apart from `dur`
 
-Ledger #4721. Status: **design for decision; nothing built here but a probe.** From a
-collaborator's report on layer entry `urn:layer:talk-chris:entry:01m8y8pe42000000000004f`
-(seq 143), as restated in the item. Read against ikigai-store `main` at `38a05c8` and
+Ledger #4721. Status: **design for decision; nothing built here but a probe.** From an
+operator's report, as restated in the item. Read against ikigai-store `main` at `38a05c8` and
 ikigai-gonk `main` at `f7ee457`. Neither repository is changed by this note.
 
 ## The problem, reproduced
