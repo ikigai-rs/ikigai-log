@@ -906,7 +906,7 @@ pub(crate) fn chain_tail(directory: &Path, instance: &str) -> Option<(PathBuf, H
 #[cfg(not(target_family = "wasm"))]
 /// The chain head a segment FILE states — its last `#seal`, or h₀ over its
 /// header when it has none — reading the end of the file first.
-fn stated_head_of_file(path: &Path, header: &Header) -> Option<String> {
+pub(crate) fn stated_head_of_file(path: &Path, header: &Header) -> Option<String> {
     use std::io::{Seek, SeekFrom};
     // ambient: fs: reads the end of one of the log's own segment files for its last seal
     #[allow(clippy::disallowed_methods)]
@@ -958,7 +958,7 @@ fn header_of(path: &Path) -> Option<Header> {
 #[cfg(not(target_family = "wasm"))]
 /// [`header_of`], saying why when there is none — what verify reports for a file
 /// it cannot read rather than skipping it.
-fn read_header(path: &Path) -> std::result::Result<Header, String> {
+pub(crate) fn read_header(path: &Path) -> std::result::Result<Header, String> {
     // ambient: fs: reads the header of one of the log's own segment files
     #[allow(clippy::disallowed_methods)]
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -1080,6 +1080,14 @@ impl Endpoint for VerifyEndpoint {
                 walk.check_expected(&expected);
             }
             body.push_str(&walk.render());
+            // What the old end's absence means, in sentences; the verdict above
+            // is not touched. A walk of one named segment has no old end.
+            if wanted_segment.is_none() {
+                for note in crate::retention::verify_notes(&directory, &walk) {
+                    body.push_str(&note);
+                    body.push('\n');
+                }
+            }
         }
         // Every walk, whatever it was filtered to: a file with no readable
         // header belongs to no chain anyone can name, so no filter can say it
@@ -1477,7 +1485,7 @@ fn in_chain_order(mut chain: Vec<Walked>) -> Vec<Walked> {
 /// order, or `None` when they do not form a single chain over exactly this set:
 /// a fork, a cycle, a missing middle, two segments ending at one head, or no
 /// unique start.
-fn link_order(links: &[(Prev, String)]) -> Option<Vec<usize>> {
+pub(crate) fn link_order(links: &[(Prev, String)]) -> Option<Vec<usize>> {
     use std::collections::HashMap;
 
     let mut ends_at: HashMap<&str, usize> = HashMap::new();

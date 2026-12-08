@@ -198,14 +198,14 @@ impl Bound {
     }
 
     /// The bound as an operator would write it back.
-    fn from_optional(value: Option<u64>) -> Bound {
+    pub(crate) fn from_optional(value: Option<u64>) -> Bound {
         match value {
             Some(n) => Bound::Count(n as i64),
             None => Bound::Word("never".to_string()),
         }
     }
 
-    fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         match self {
             Bound::Count(n) => n.to_string(),
             Bound::Word(w) => toml_string(w),
@@ -230,7 +230,7 @@ impl Bound {
 /// let back = Patch::parse(&patch.to_toml(), None).unwrap();
 /// assert_eq!(back.directory, patch.directory);
 /// ```
-fn toml_string(value: &str) -> String {
+pub(crate) fn toml_string(value: &str) -> String {
     toml::Value::String(value.to_string()).to_string()
 }
 
@@ -252,6 +252,20 @@ pub struct RotationPatch {
     pub max_entries: Option<Bound>,
     /// Roll over once the open segment is this many milliseconds old.
     pub max_age_millis: Option<Bound>,
+}
+
+/// The `[retention]` table of one layer.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionPatch {
+    /// Closed segments to keep, per instance.
+    pub max_segments: Option<Bound>,
+    /// Retire a closed segment whose last entry is older than this many milliseconds.
+    pub max_age_millis: Option<Bound>,
+    /// Total bytes of closed segments to keep, per instance.
+    pub max_bytes: Option<Bound>,
+    /// Where a retired segment is moved.
+    pub archive: Option<String>,
 }
 
 /// What went wrong reading or merging a config. Every variant names the key it
@@ -345,6 +359,9 @@ pub struct LogConfig {
     pub seals: SealPolicy,
     /// When a segment rolls over. Read once, at open, for the same reason.
     pub rotation: RotationPolicy,
+    /// When a closed segment is retired, and where it goes. Read at each
+    /// rotation and process start. See [`crate::retention`].
+    pub retention: crate::retention::RetentionPolicy,
     /// The files that contributed, lowest precedence first — provenance, not
     /// configuration. Skipped in the TOML face so that face round-trips as a
     /// config file; present in the graph face, where it answers "why is the
@@ -370,6 +387,7 @@ impl Default for LogConfig {
             // numbers, so making these configurable cannot move them.
             seals: SealPolicy::default(),
             rotation: RotationPolicy::default(),
+            retention: crate::retention::RetentionPolicy::default(),
             layers: Vec::new(),
         }
     }
@@ -492,6 +510,13 @@ impl LogConfig {
         self
     }
 
+    /// The retention policy (builder).
+    #[must_use]
+    pub fn with_retention(mut self, retention: crate::retention::RetentionPolicy) -> Self {
+        self.retention = retention;
+        self
+    }
+
     /// Fold one layer in, key-wise: a key the layer states wins, a key it stays
     /// silent about survives from below.
     ///
@@ -544,6 +569,9 @@ impl LogConfig {
                     self.rotation.max_age_millis = resolved;
                 }
             }
+        }
+        if let Some(retention) = &patch.retention {
+            self.retention.apply(retention);
         }
     }
 
@@ -599,6 +627,7 @@ impl LogConfig {
             "max_age_millis = {}\n",
             Bound::from_optional(self.rotation.max_age_millis).render()
         ));
+        out.push_str(&self.retention.to_toml());
         out
     }
 
@@ -649,6 +678,10 @@ impl LogConfig {
         }
         if let Some(rotation) = &rotation {
             say(&config, "rotationCadence", rotation.clone().into());
+        }
+        let retention = node(&format!("{subject}#retention"));
+        if let Some(retention) = &retention {
+            say(&config, "retentionPolicy", retention.clone().into());
         }
         for layer in &self.layers {
             say(
@@ -709,6 +742,9 @@ impl LogConfig {
             }
         }
 
+        if let Some(retention) = &retention {
+            triples.extend(self.retention.triples(retention));
+        }
         if let Some(instance) = node(&self.instance) {
             triples.push(typed(&instance, "Instance"));
         }
@@ -797,6 +833,8 @@ pub struct Patch {
     pub seal: Option<SealPatch>,
     /// The `[rotation]` cadence this layer states, key-wise within the table.
     pub rotation: Option<RotationPatch>,
+    /// The `[retention]` policy this layer states, key-wise within the table.
+    pub retention: Option<RetentionPatch>,
 }
 
 impl Patch {
@@ -869,6 +907,9 @@ impl Patch {
                 bound.resolve("rotation.max_age_millis")?;
             }
         }
+        if let Some(retention) = &self.retention {
+            crate::retention::validate_patch(retention)?;
+        }
         Ok(())
     }
 
@@ -927,6 +968,9 @@ impl Patch {
                 out.push_str(&table);
             }
         }
+        if let Some(retention) = &self.retention {
+            out.push_str(&crate::retention::patch_toml(retention));
+        }
         out
     }
 
@@ -944,5 +988,11 @@ impl Patch {
                 .rotation
                 .as_ref()
                 .is_none_or(|r| r.max_entries.is_none() && r.max_age_millis.is_none())
+            && self.retention.as_ref().is_none_or(|r| {
+                r.max_segments.is_none()
+                    && r.max_age_millis.is_none()
+                    && r.max_bytes.is_none()
+                    && r.archive.is_none()
+            })
     }
 }

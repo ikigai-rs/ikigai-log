@@ -92,6 +92,8 @@ pub fn complete_in(
         effective.apply(&patch);
         effective.layers.push(path);
     }
+    // Judged on the merged result: `archive` may come from another layer.
+    crate::retention::check_config(&effective)?;
     Ok(effective)
 }
 
@@ -168,6 +170,12 @@ pub fn write_layer(path: &Path, change: &Patch) -> Result<Patch, ConfigError> {
         if let Some(bound) = &rotation.max_age_millis {
             merged_rotation.max_age_millis = Some(bound.clone());
         }
+    }
+    if let Some(retention) = &change.retention {
+        crate::retention::merge_patch(
+            merged.retention.get_or_insert_with(Default::default),
+            retention,
+        );
     }
     if let Some(parent) = path.parent() {
         // ambient: fs: the directory of the layer file urn:log:config writes, under the config home the host named; until ledger #2400

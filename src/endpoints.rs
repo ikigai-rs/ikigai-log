@@ -199,6 +199,8 @@ struct State {
     rotating: bool,
     /// Why the last attempted rotation failed, until one succeeds.
     rotation_error: Option<String>,
+    /// Why the last retention run failed, until one succeeds.
+    retention_error: Option<String>,
 }
 
 impl LogHandle {
@@ -226,6 +228,7 @@ impl LogHandle {
                 #[cfg(not(target_family = "wasm"))]
                 rotating: false,
                 rotation_error: None,
+                retention_error: None,
             }),
         }
     }
@@ -306,6 +309,7 @@ impl LogHandle {
         };
         state.writer = Writer::open_with(&state.config, vocabulary.clone(), now, options)?;
         state.vocabulary = Some(vocabulary);
+        Self::retain(&mut state, now, true);
         Ok(state.writer.is_some())
     }
 
@@ -609,7 +613,56 @@ impl LogHandle {
         let opened = writer.segment().to_string();
         state.writer = Some(writer);
         state.rotation_error = None;
+        let recover = state.retention_error.is_some();
+        Self::retain(&mut state, now, recover);
         Ok(Some(opened))
+    }
+
+    /// Run retention for the open segment, under the lock the caller holds.
+    /// `recover` finishes what a crash or an earlier failure left: at process
+    /// start, and at a rotation only after a failure. Never fatal: a failure
+    /// lands once as `log:Error` and is kept for
+    /// [`retention_error`](Self::retention_error); the log keeps writing.
+    #[cfg(not(target_family = "wasm"))]
+    fn retain(state: &mut State, now: Timestamp, recover: bool) {
+        let policy = state.config.retention.clone();
+        let Some(writer) = state.writer.as_mut() else {
+            return;
+        };
+        match crate::retention::run(writer, &policy, now, recover) {
+            Ok(_) => state.retention_error = None,
+            Err(message) => {
+                let first = state.retention_error.is_none();
+                state.retention_error = Some(message.clone());
+                if first {
+                    let entry = Entry::new(now, ERROR_CLASS, writer.segment().to_string())
+                        .with("reason", crate::retention::RETENTION_FAILED)
+                        .with("msg", message);
+                    let _ = writer.write(entry);
+                }
+            }
+        }
+    }
+
+    /// Why the last retention run failed, until one succeeds. The log records it
+    /// too: one `log:Error` with `reason=retention-failed` per run of failures.
+    pub fn retention_error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("log state")
+            .retention_error
+            .clone()
+    }
+
+    /// The segment the open one chains from, which retention never retires.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn predecessor_name(&self) -> Option<String> {
+        let state = self.state.lock().expect("log state");
+        state
+            .writer
+            .as_ref()
+            .and_then(|w| w.predecessor())
+            .map(|p| p.name.clone())
     }
 
     /// Why the last rotation this handle attempted failed, while the segment it
@@ -1442,6 +1495,16 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
         ));
     }
 
+    // `[retention]` is judged on the merged result, before anything takes
+    // effect: `archive` may come from another layer, and it may not be the log
+    // directory, which only the effective config can say.
+    let mut merged = handle.config();
+    merged.apply(&change);
+    crate::retention::check_config(&merged).map_err(|e| Error::InvalidArgument {
+        name: "content".to_string(),
+        detail: e.to_string(),
+    })?;
+
     let home = handle
         .home()
         .ok_or_else(|| Error::Endpoint(crate::config::ConfigError::NoConfigHome.to_string()))?;
@@ -1550,6 +1613,9 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
                 display_bound(to),
             );
         }
+    }
+    for (key, from, to) in before.retention.changes(&after.retention) {
+        record(CONFIG_CHANGE_CLASS, key, from, to);
     }
 
     // Said in the response, per key, because it is the part an operator gets
@@ -1791,6 +1857,10 @@ pub fn space_with_vocabulary(handle: Arc<LogHandle>, vocabulary: Arc<Vocabulary>
         .bind(
             Exact::new(SEGMENTS_IRI),
             SegmentsEndpoint::new(handle.clone()),
+        )
+        .bind(
+            Exact::new(crate::retention::RETENTION_IRI),
+            crate::retention::RetentionEndpoint::new(handle.clone()),
         )
         // ABOVE the template. Below it this is a segment named `verify`.
         .bind(

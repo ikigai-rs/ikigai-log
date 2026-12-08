@@ -174,6 +174,8 @@ fn every_class_is_placeable_on_the_dial() {
         log("Config"),
         log("Destination"),
         log("Cadence"),
+        log("Retention"),
+        log("RetentionPolicy"),
         log("CredentialKind"),
         log("Session"),
     ];

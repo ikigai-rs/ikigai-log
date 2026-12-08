@@ -145,7 +145,8 @@
 //!
 //! ## What this crate is not, yet
 //!
-//! SHACL on write and retention with `log:Tombstone` are still ahead.
+//! SHACL on write is still ahead. Retention of closed segments, with `log:Tombstone`, a
+//! per-instance record file and an archive move, is [`retention`].
 //!
 //! ## Reading
 //!
@@ -168,6 +169,7 @@ mod graph_stream;
 mod line;
 #[cfg(not(target_family = "wasm"))]
 pub mod load;
+pub mod retention;
 #[cfg(not(target_family = "wasm"))]
 mod segment_body;
 pub mod segments;
@@ -190,8 +192,8 @@ pub use chain::{
     HASH_ALGORITHM,
 };
 pub use config::{
-    instance_iri, level_iri, Bound, ConfigError, Destination, LogConfig, Patch, RotationPatch,
-    SealPatch, DEFAULT_INSTANCE_NAME, DEFAULT_LEVEL, INSTANCE_NS, STEM,
+    instance_iri, level_iri, Bound, ConfigError, Destination, LogConfig, Patch, RetentionPatch,
+    RotationPatch, SealPatch, DEFAULT_INSTANCE_NAME, DEFAULT_LEVEL, INSTANCE_NS, STEM,
 };
 pub use endpoints::{
     LogHandle, CAP_CONFIG, CAP_READ, CAP_WRITE, CONFIG_IRI, RESERVED_COLUMNS, WRITE_IRI,
@@ -202,6 +204,11 @@ pub use graph::{
 pub use line::{
     is_iri, parse_fields, Entry, Header, Line, ParseError, Prev, RenderError, Seal, Timestamp,
     FORMAT_VERSION,
+};
+#[cfg(not(target_family = "wasm"))]
+pub use retention::{check_config, record_path, RetiredSegment};
+pub use retention::{
+    RetentionPolicy, RECORD_EXTENSION, RETENTION_FAILED, RETENTION_IRI, TOMBSTONE_CLASS,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use segments::{
