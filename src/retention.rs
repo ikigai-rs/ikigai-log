@@ -24,12 +24,18 @@
 //! no timer. Closed segments are counted and summed per instance, including the
 //! one the open segment chains from.
 //!
+//! A segment's file name and IRI carry the second it opened in, and a later
+//! segment never takes an earlier second (the stamp clamp). So a segment is
+//! retired only once the open segment opened in a later second: its name can
+//! then never be taken again. A log whose clock is held back retires nothing
+//! until the clock moves on, and the preview says so; it is not an error.
+//!
 //! When several bounds are met by one segment, the one named is the first of
 //! `count`, `age`, `size`. The age of a closed segment is judged from the time
 //! its successor opened, which is its last entry's time for a rotated segment
 //! and no earlier than that after a crash; so deciding reads only segment
 //! headers and file sizes, and a segment's content is read only when it is
-//! retired.
+//! retired, streamed line by line, never held whole.
 //!
 //! ## The order, so a crash at any point is finished by the next start
 //!
@@ -43,6 +49,9 @@
 //! The next start looks at the open segment and the one it chains from for a
 //! tombstone whose segment is still in the directory, and at the record for a
 //! segment still in the directory, and finishes the steps that are missing. A
+//! segment is its name AND its final seal: one whose seal is not the
+//! recorded one is a different segment and is left. The open segment and the
+//! one it chains from are never moved this way. A
 //! rotation does the same only when an earlier run in this process failed. A
 //! recovered move goes to the archive configured now; when that differs from
 //! the place the record names, one more record line says where it went. It
@@ -59,7 +68,9 @@
 //! line per retired segment, and each line is a `log:Tombstone` entry line:
 //! `<time> log:Tombstone <segment IRI> seal=… entries=… first=… last=… bound=…
 //! moved-to=…`. Written only by the writer. When a segment has more than one
-//! line (a recovered move to a corrected archive), the last one wins.
+//! line (a recovered move to a corrected archive), the last one wins. It is
+//! read line by line in one indexed pass; a line that cannot be read is
+//! skipped and counted, and verify says how many. It is never compacted.
 //!
 //! ## Never fatal
 //!
@@ -277,6 +288,24 @@ pub(crate) fn validate_patch(patch: &RetentionPatch) -> Result<(), ConfigError> 
                 expected: "a path".to_string(),
             });
         }
+        check_no_parent(archive, std::path::Path::new(archive))?;
+    }
+    Ok(())
+}
+
+/// An `archive` with a `..` component is refused: a directory that does not
+/// exist yet cannot be resolved, and `..` is not folded without it, so it
+/// could name the log directory and pass the comparison.
+fn check_no_parent(text: &str, archive: &std::path::Path) -> Result<(), ConfigError> {
+    if archive
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(ConfigError::BadValue {
+            key: "retention.archive",
+            value: text.to_string(),
+            expected: "a path with no `..` component".to_string(),
+        });
     }
     Ok(())
 }
@@ -348,6 +377,12 @@ mod native {
     use crate::writer::{slug, Writer};
 
     const TEXT_PLAIN: &str = "text/plain;charset=utf-8";
+
+    /// The preview's sentence when a bound is met by a segment kept for the
+    /// second it opened in (ledger #4812 send-back, point A).
+    pub(crate) const DEFERRED: &str = "deferred: a segment that opened in the same second as \
+        the open segment is kept until the clock moves past that second, so its name can never \
+        be taken again; a log whose clock is held back retires nothing until the clock moves on";
     const TEXT_PLAIN_BARE: &str = "text/plain";
     const TURTLE: &str = "text/turtle";
     const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -438,31 +473,167 @@ mod native {
         directory.join(format!("{}.{RECORD_EXTENSION}", slug(name)))
     }
 
-    /// Every line of the record, in file order.
-    fn read_record_lines(directory: &Path, instance: &str) -> Vec<RetiredSegment> {
-        // ambient: fs: reads the log's own record file of retired segments
-        #[allow(clippy::disallowed_methods)]
-        let Ok(text) = std::fs::read_to_string(record_path(directory, instance)) else {
-            return Vec::new();
-        };
-        let prefixes = record_prefixes();
-        text.lines()
-            .filter_map(|l| Entry::parse(l, &prefixes).ok())
-            .filter_map(|e| RetiredSegment::from_entry(&e))
-            .collect()
-    }
+    /// The longest line read whole. A longer line is cut: only its first
+    /// `LINE_BUDGET` bytes are kept, and the rest is read past, so no line of
+    /// any length is ever held whole.
+    const LINE_BUDGET: usize = 64 * 1024;
 
-    /// The record, one item per segment: the LAST line for a segment wins, at
-    /// the place its FIRST line holds (the order segments were retired in).
-    fn read_record(directory: &Path, instance: &str) -> Vec<RetiredSegment> {
-        let mut out: Vec<RetiredSegment> = Vec::new();
-        for r in read_record_lines(directory, instance) {
-            match out.iter_mut().find(|o| o.segment == r.segment) {
-                Some(slot) => *slot = r,
-                None => out.push(r),
+    /// The most a segment's header may hold.
+    const HEADER_BUDGET: usize = 64 * 1024;
+
+    /// One line from `reader` into `buffer`, without its line ending, keeping
+    /// at most `budget` bytes. `None` at the end of the file; otherwise whether
+    /// the line was cut.
+    fn bounded_line(
+        reader: &mut impl std::io::BufRead,
+        buffer: &mut Vec<u8>,
+        budget: usize,
+    ) -> std::io::Result<Option<bool>> {
+        buffer.clear();
+        let (mut cut, mut any) = (false, false);
+        loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                return Ok(any.then_some(cut));
+            }
+            any = true;
+            let (chunk, used, done) = match available.iter().position(|&b| b == b'\n') {
+                Some(i) => (&available[..i], i + 1, true),
+                None => (available, available.len(), false),
+            };
+            let room = budget.saturating_sub(buffer.len());
+            if chunk.len() > room {
+                cut = true;
+            }
+            buffer.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            reader.consume(used);
+            if done {
+                if buffer.last() == Some(&b'\r') {
+                    buffer.pop();
+                }
+                return Ok(Some(cut));
             }
         }
-        out
+    }
+
+    /// One line of a segment's body, as [`each_line`] hands it over.
+    enum BodyLine<'a> {
+        /// A line read whole.
+        Whole(&'a str),
+        /// A line longer than [`LINE_BUDGET`], or not UTF-8: its first bytes.
+        Cut(&'a [u8]),
+    }
+
+    /// Read a segment's header, then hand each line of its body to `f`,
+    /// streaming: the file is never held whole, so a segment of any size can
+    /// be summarized (ledger #4812 send-back, point B).
+    fn each_line(
+        path: &Path,
+        mut f: impl FnMut(&Header, BodyLine<'_>),
+    ) -> std::result::Result<Header, String> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", shown_path(path));
+        // ambient: fs: reads one of the log's own segment files, line by line
+        #[allow(clippy::disallowed_methods)]
+        let file = std::fs::File::open(path).map_err(|e| at(&e))?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut buffer = Vec::new();
+        let mut head = String::new();
+        loop {
+            match bounded_line(&mut reader, &mut buffer, HEADER_BUDGET).map_err(|e| at(&e))? {
+                None => break,
+                Some(true) => return Err(at(&"the header is longer than a header can be")),
+                Some(false) => {}
+            }
+            let line = std::str::from_utf8(&buffer).map_err(|e| at(&e))?;
+            head.push_str(line);
+            head.push('\n');
+            if line.trim().is_empty() {
+                break;
+            }
+            if head.len() > HEADER_BUDGET {
+                return Err(at(&"the header is longer than a header can be"));
+            }
+        }
+        head.push('\n');
+        let (header, _) = Header::parse(&head).map_err(|e| at(&e))?;
+        while let Some(cut) =
+            bounded_line(&mut reader, &mut buffer, LINE_BUDGET).map_err(|e| at(&e))?
+        {
+            match (cut, std::str::from_utf8(&buffer)) {
+                (false, Ok(line)) => f(&header, BodyLine::Whole(line)),
+                _ => f(&header, BodyLine::Cut(&buffer)),
+            }
+        }
+        Ok(header)
+    }
+
+    /// The record of one instance, read line by line.
+    #[derive(Default)]
+    pub(crate) struct Record {
+        /// One item per retired segment, in the order segments were retired.
+        pub(crate) segments: Vec<RetiredSegment>,
+        /// Lines that could not be read: not UTF-8, too long, or not a
+        /// tombstone line.
+        pub(crate) damaged: usize,
+    }
+
+    impl Record {
+        /// The item for the segment `name` whose final seal is `seal`.
+        fn find(&self, name: &str, seal: &str) -> Option<&RetiredSegment> {
+            self.segments
+                .iter()
+                .find(|r| r.segment == name && r.seal == seal)
+        }
+    }
+
+    /// The record, one item per retired segment: a segment is its name AND
+    /// its final seal, because a name can be reused. The LAST line for a
+    /// segment wins, at the place its FIRST line holds (the order segments
+    /// were retired in). One pass, indexed; a line that cannot be read is
+    /// counted and skipped, never taken as the end of the record.
+    pub(crate) fn read_record(directory: &Path, instance: &str) -> Record {
+        let mut record = Record::default();
+        // ambient: fs: reads the log's own record file of retired segments
+        #[allow(clippy::disallowed_methods)]
+        let Ok(file) = std::fs::File::open(record_path(directory, instance)) else {
+            return record;
+        };
+        let mut reader = std::io::BufReader::new(file);
+        let prefixes = record_prefixes();
+        let mut index: std::collections::HashMap<(String, String), usize> =
+            std::collections::HashMap::new();
+        let mut buffer = Vec::new();
+        loop {
+            let cut = match bounded_line(&mut reader, &mut buffer, LINE_BUDGET) {
+                Ok(Some(cut)) => cut,
+                Ok(None) => break,
+                Err(_) => {
+                    record.damaged += 1;
+                    break;
+                }
+            };
+            let parsed = match (cut, std::str::from_utf8(&buffer)) {
+                (false, Ok(line)) if line.trim().is_empty() => continue,
+                (false, Ok(line)) => Entry::parse(line, &prefixes)
+                    .ok()
+                    .and_then(|e| RetiredSegment::from_entry(&e)),
+                _ => None,
+            };
+            let Some(r) = parsed else {
+                record.damaged += 1;
+                continue;
+            };
+            match index.entry((r.segment.clone(), r.seal.clone())) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    record.segments[*at.get()] = r;
+                }
+                std::collections::hash_map::Entry::Vacant(at) => {
+                    at.insert(record.segments.len());
+                    record.segments.push(r);
+                }
+            }
+        }
+        record
     }
 
     fn append_record(path: &Path, entry: &Entry) -> std::result::Result<(), String> {
@@ -596,15 +767,12 @@ mod native {
         // ambient: fs: resolves a configured directory to compare the archive with the log directory
         #[allow(clippy::disallowed_methods)]
         let canonical = std::fs::canonicalize(path);
-        canonical.unwrap_or_else(|_| {
-            // ambient: env: an absolute form of a directory not yet created, against the working directory
-            #[allow(clippy::disallowed_methods)]
-            let absolute = std::path::absolute(path);
-            absolute.unwrap_or_else(|_| path.to_path_buf())
-        })
+        canonical
+            .unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
     }
 
     fn check_archive(archive: &Path, directory: &Path) -> std::result::Result<(), ConfigError> {
+        super::check_no_parent(&archive.display().to_string(), archive)?;
         if resolved(archive) == resolved(directory) {
             return Err(ConfigError::BadValue {
                 key: "retention.archive",
@@ -639,9 +807,13 @@ mod native {
     }
 
     /// One instance's segments in `directory`, oldest first: by the time each
-    /// opened, then by name. One instance has one writer at a time, and a
-    /// successor never opens before its predecessor, so this is chain order;
-    /// a retired segment's content is checked against it before it goes.
+    /// opened. One instance has one writer at a time, and a successor never
+    /// opens before its predecessor (the stamp clamp), so this is chain order
+    /// up to ties. Segments that opened in the same millisecond are put in
+    /// the order their `@prev` links say, read from the end of each file;
+    /// where the links do not form one chain, by name, with the `-n` suffix
+    /// compared as a number. A retired segment's content is checked against
+    /// this order before it goes.
     fn list(directory: &Path, instance: &str) -> Vec<Listed> {
         count!(LISTINGS);
         // ambient: fs: lists the log's own segment directory for retention
@@ -666,10 +838,52 @@ mod native {
             })
             .collect();
         found.sort_by(|a, b| {
-            (a.header.started.as_millis(), &a.header.name)
-                .cmp(&(b.header.started.as_millis(), &b.header.name))
+            (a.header.started.as_millis(), name_order(&a.header.name))
+                .cmp(&(b.header.started.as_millis(), name_order(&b.header.name)))
         });
+        let mut start = 0;
+        while start < found.len() {
+            let at = found[start].header.started.as_millis();
+            let end = start
+                + found[start..]
+                    .iter()
+                    .take_while(|l| l.header.started.as_millis() == at)
+                    .count();
+            if end - start > 1 {
+                let group: Vec<Listed> = found.drain(start..end).collect();
+                found.splice(start..start, order_by_links(group));
+            }
+            start = end;
+        }
         found
+    }
+
+    /// A segment name as a sort key: `…-n` after its base, `n` as a number,
+    /// so `-10` follows `-2`.
+    fn name_order(name: &str) -> (&str, u64) {
+        match name.rsplit_once('-') {
+            Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                (base, n.parse().unwrap_or(u64::MAX))
+            }
+            _ => (name, 0),
+        }
+    }
+
+    /// Put segments that opened at one instant in their `@prev` order, when
+    /// their links form one chain; otherwise leave the name order.
+    fn order_by_links(group: Vec<Listed>) -> Vec<Listed> {
+        let mut links = Vec::with_capacity(group.len());
+        for l in &group {
+            let Some(head) = crate::segments::stated_head_of_file(&l.path, &l.header) else {
+                return group;
+            };
+            links.push((l.header.prev.clone(), head));
+        }
+        let Some(order) = crate::segments::link_order(&links) else {
+            return group;
+        };
+        let mut slots: Vec<Option<Listed>> = group.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
     }
 
     struct Summary {
@@ -680,31 +894,40 @@ mod native {
         seal: Option<String>,
     }
 
-    /// What a segment holds, read in full. A torn last line (a crash) is
-    /// skipped rather than refused.
+    /// What a segment holds: its entry count, first and last entry time and
+    /// last seal, streamed line by line and never held whole. A torn last
+    /// line (a crash) is skipped rather than refused. A line too long to read
+    /// whole is an entry when it starts with an entry's time.
     fn summarize(path: &Path) -> std::result::Result<Summary, String> {
         count!(CONTENTS);
-        let text = crate::segments::read_segment(path)
-            .map_err(|e| format!("{}: {e}", shown_path(path)))?;
-        let (header, offset) =
-            Header::parse(&text).map_err(|e| format!("{}: {e}", shown_path(path)))?;
         let mut summary = Summary {
             entries: 0,
             first: None,
             last: None,
             seal: None,
         };
-        for raw in text[offset..].lines() {
-            match Line::parse(raw, &header.prefixes) {
-                Ok(Line::Entry(e)) => {
-                    summary.entries += 1;
-                    summary.first.get_or_insert(e.time);
-                    summary.last = Some(e.time);
-                }
+        let entry = |summary: &mut Summary, time: Timestamp| {
+            summary.entries += 1;
+            summary.first.get_or_insert(time);
+            summary.last = Some(time);
+        };
+        each_line(path, |header, line| match line {
+            BodyLine::Whole(raw) => match Line::parse(raw, &header.prefixes) {
+                Ok(Line::Entry(e)) => entry(&mut summary, e.time),
                 Ok(Line::Seal(s)) => summary.seal = Some(s.hash),
                 _ => {}
+            },
+            BodyLine::Cut(bytes) => {
+                let token = bytes
+                    .split(|b| b.is_ascii_whitespace())
+                    .next()
+                    .and_then(|t| std::str::from_utf8(t).ok())
+                    .and_then(|t| Timestamp::parse(t).ok());
+                if let Some(time) = token {
+                    entry(&mut summary, time);
+                }
             }
-        }
+        })?;
         Ok(summary)
     }
 
@@ -715,6 +938,16 @@ mod native {
         bound: &'static str,
     }
 
+    /// What the policy retires now.
+    struct Plan {
+        /// Oldest first.
+        retire: Vec<Planned>,
+        /// A bound is met by a segment that is kept because it opened in the
+        /// same second as the open segment (a held-back clock, or rotations
+        /// inside one second).
+        deferred: bool,
+    }
+
     /// Which segments the policy retires now, oldest first, from headers and
     /// sizes alone.
     ///
@@ -723,22 +956,39 @@ mod native {
     /// it is never retired either; nor is `protected`, the predecessor the
     /// writer names. Every candidate therefore has a successor in the listing,
     /// which is what makes it closed.
+    ///
+    /// A segment's file name and IRI carry the second it opened in, and a
+    /// segment opened later never takes an earlier second (the stamp clamp).
+    /// So a candidate is retired only when it opened in a second strictly
+    /// older than the open segment's: then no later segment can take its name
+    /// again (ledger #4812 send-back, point A). Retention stops at the first
+    /// candidate that is not, and says so.
     fn plan(
         listed: &[Listed],
         policy: &RetentionPolicy,
         now: Timestamp,
         open: Option<&str>,
         protected: Option<&str>,
-    ) -> Vec<Planned> {
+    ) -> Plan {
+        let mut out = Plan {
+            retire: Vec::new(),
+            deferred: false,
+        };
         if !policy.is_live() {
-            return Vec::new();
+            return out;
         }
+        // The second the open segment started in; with no open segment, the
+        // newest listed, which a next open is clamped to.
+        let floor = listed
+            .iter()
+            .find(|l| Some(l.header.name.as_str()) == open)
+            .or(listed.last())
+            .map(|l| l.header.started.as_millis() / 1000);
         let closed: Vec<usize> = (0..listed.len())
             .filter(|&i| Some(listed[i].header.name.as_str()) != open)
             .collect();
         let mut count = closed.len() as u64;
         let mut bytes: u64 = closed.iter().map(|&i| listed[i].size).sum();
-        let mut out = Vec::new();
         for (k, &i) in closed.iter().enumerate() {
             if k + 1 == closed.len() {
                 break; // the newest closed segment
@@ -762,45 +1012,64 @@ mod native {
             } else {
                 break;
             };
+            if floor.is_some_and(|f| listed[i].header.started.as_millis() / 1000 >= f) {
+                out.deferred = true;
+                break;
+            }
             count -= 1;
             bytes = bytes.saturating_sub(listed[i].size);
-            out.push(Planned { index: i, bound });
+            out.retire.push(Planned { index: i, bound });
         }
         out
     }
 
     /// Tombstones read from `paths` (the open segment and the one it chains
-    /// from) whose segment is in `present`.
-    fn pending_tombstones(paths: &[&Path], present: &[&str]) -> Vec<RetiredSegment> {
+    /// from), streamed.
+    fn tombstones_in(paths: &[&Path]) -> Vec<RetiredSegment> {
         let mut out = Vec::new();
         for path in paths {
             count!(CONTENTS);
-            let Ok(text) = crate::segments::read_segment(path) else {
-                continue;
-            };
-            let Ok((header, offset)) = Header::parse(&text) else {
-                continue;
-            };
-            for raw in text[offset..].lines().filter(|l| l.contains("Tombstone")) {
-                if let Ok(Line::Entry(e)) = Line::parse(raw, &header.prefixes) {
-                    if let Some(r) = RetiredSegment::from_entry(&e) {
-                        if present.contains(&r.segment.as_str()) {
-                            out.push(r);
+            let _ = each_line(path, |header, line| {
+                if let BodyLine::Whole(raw) = line {
+                    if raw.contains("Tombstone") {
+                        if let Ok(Line::Entry(e)) = Line::parse(raw, &header.prefixes) {
+                            out.extend(RetiredSegment::from_entry(&e));
                         }
                     }
                 }
-            }
+            });
         }
         out
     }
 
-    fn stuck(segment: &str, to: &str, why: &str) -> String {
+    /// What this run did before it stopped, for a sentence.
+    fn done(moved: usize) -> String {
+        match moved {
+            0 => "this run retired nothing before it".to_string(),
+            1 => "this run retired 1 older segment first".to_string(),
+            n => format!("this run retired {n} older segments first"),
+        }
+    }
+
+    /// A segment that was not retired, and why: nothing newer is retired
+    /// either.
+    fn halted(segment: &str, why: &str, moved: usize) -> String {
         format!(
-            "segment {} could not be moved to {}: {}; no newer segment is retired until it \
-             moves, because retiring past it would leave a hole in the chain",
+            "segment {} was not retired: {why}; {}, and no newer segment is retired until it \
+             is, because retiring past it would leave a hole in the chain",
+            shown(segment),
+            done(moved)
+        )
+    }
+
+    fn stuck(segment: &str, to: &str, why: &str, moved: usize) -> String {
+        format!(
+            "segment {} could not be moved to {}: {}; {}, and no newer segment is retired until \
+             it moves, because retiring past it would leave a hole in the chain",
             shown(segment),
             shown(to),
-            why
+            why,
+            done(moved)
         )
     }
 
@@ -840,10 +1109,24 @@ mod native {
         let mut listed = list(&directory, &instance);
 
         if recover {
+            // A segment is its name AND its final seal: a name the record
+            // holds may have been taken again by a later segment (before the
+            // send-back's point A), and that segment is not the retired one.
+            // Never the open segment, nor the one it chains from.
+            let mut recorded = read_record(&directory, &instance);
+            let movable = |l: &Listed| {
+                l.header.name != open && Some(l.header.name.as_str()) != protected.as_deref()
+            };
+            let mut heads: Vec<Option<String>> = vec![None; listed.len()];
+            let mut head_of = |i: usize, listed: &[Listed]| -> Option<String> {
+                if heads[i].is_none() {
+                    heads[i] =
+                        crate::segments::stated_head_of_file(&listed[i].path, &listed[i].header);
+                }
+                heads[i].clone()
+            };
             // Step 1 done, step 2 not: the tombstone is in the chain and the
             // record lacks it.
-            let present: Vec<&str> = listed.iter().map(|l| l.header.name.as_str()).collect();
-            let mut recorded = read_record(&directory, &instance);
             let mut scan: Vec<&Path> = Vec::new();
             if let Some(p) = writer.path() {
                 scan.push(p);
@@ -852,20 +1135,38 @@ mod native {
             if let Some(p) = predecessor_path.as_deref() {
                 scan.push(p);
             }
-            for tomb in pending_tombstones(&scan, &present) {
-                if recorded.iter().any(|r| r.segment == tomb.segment) {
+            for tomb in tombstones_in(&scan) {
+                if recorded.find(&tomb.segment, &tomb.seal).is_some() {
+                    continue;
+                }
+                let Some(i) = listed.iter().position(|l| l.header.name == tomb.segment) else {
+                    continue;
+                };
+                if !movable(&listed[i]) || head_of(i, &listed).as_deref() != Some(&tomb.seal) {
                     continue;
                 }
                 append_record(&record, &tomb.to_entry())?;
-                recorded.push(tomb);
+                recorded.segments.push(tomb);
             }
-            // Step 2 done, step 3 not: the record names a segment still here.
-            // Oldest first, to the archive configured NOW, stopping at the
-            // first that cannot move.
+            // Step 2 done, step 3 not: the record names a segment still here,
+            // the same segment by its seal. Oldest first, to the archive
+            // configured NOW, stopping at the first that cannot move.
+            let names: std::collections::HashSet<&str> = recorded
+                .segments
+                .iter()
+                .map(|r| r.segment.as_str())
+                .collect();
             let mut gone = Vec::new();
-            for (i, l) in listed.iter().enumerate() {
-                let Some(r) = recorded.iter().find(|r| r.segment == l.header.name) else {
+            for i in 0..listed.len() {
+                let l = &listed[i];
+                if !names.contains(l.header.name.as_str()) || !movable(l) {
                     continue;
+                }
+                let Some(head) = head_of(i, &listed) else {
+                    continue;
+                };
+                let Some(r) = recorded.find(&l.header.name, &head) else {
+                    continue; // a different segment under a reused name
                 };
                 let target = match (&policy.archive, l.path.file_name()) {
                     (Some(archive), Some(file)) => archive.join(file),
@@ -879,9 +1180,10 @@ mod native {
                         ..r.clone()
                     };
                     append_record(&record, &corrected.to_entry())
-                        .map_err(|e| stuck(&r.segment, &target_text, &e))?;
+                        .map_err(|e| stuck(&r.segment, &target_text, &e, moved.len()))?;
                 }
-                move_file(&l.path, &target).map_err(|e| stuck(&r.segment, &target_text, &e))?;
+                move_file(&l.path, &target)
+                    .map_err(|e| stuck(&r.segment, &target_text, &e, moved.len()))?;
                 moved.push(l.header.name.clone());
                 gone.push(i);
             }
@@ -897,35 +1199,34 @@ mod native {
             .archive
             .clone()
             .ok_or_else(|| super::no_archive().to_string())?;
-        for p in plan(&listed, policy, now, Some(&open), protected.as_deref()) {
+        let planned = plan(&listed, policy, now, Some(&open), protected.as_deref());
+        for p in planned.retire {
             let listed_one = &listed[p.index];
             let name = listed_one.header.name.clone();
-            let file = listed_one
-                .path
-                .file_name()
-                .ok_or_else(|| format!("{}: no file name", shown_path(&listed_one.path)))?;
+            let halt = |why: String| halted(&name, &why, moved.len());
+            let file = listed_one.path.file_name().ok_or_else(|| {
+                halt(format!("{} has no file name", shown_path(&listed_one.path)))
+            })?;
             let successor = &listed[p.index + 1];
-            let summary = summarize(&listed_one.path)?;
+            let summary = summarize(&listed_one.path).map_err(&halt)?;
             // Closed means a later segment names it: its successor's @prev is
             // the seal recorded, and it must be this segment's head.
             let Prev::Seal(seal) = &successor.header.prev else {
-                return Err(format!(
-                    "segment {} starts a new chain, so {} is not closed by it; nothing was retired",
-                    shown(&successor.header.name),
-                    shown(&name)
-                ));
+                return Err(halt(format!(
+                    "segment {} starts a new chain, so it does not close it",
+                    shown(&successor.header.name)
+                )));
             };
             let head = match &summary.seal {
                 Some(s) => Some(s.clone()),
                 None => crate::segments::stated_head_of_file(&listed_one.path, &listed_one.header),
             };
             if head.as_deref() != Some(seal.as_str()) {
-                return Err(format!(
-                    "segment {} does not chain from {} (its @prev is {}); nothing was retired",
+                return Err(halt(format!(
+                    "segment {} does not chain from it (its @prev is {})",
                     shown(&successor.header.name),
-                    shown(&name),
                     shown(seal)
-                ));
+                )));
             }
             let target = archive.join(file);
             let retired = RetiredSegment {
@@ -940,16 +1241,20 @@ mod native {
             };
             let entry = retired.to_entry();
             // 1. the tombstone, in the chain, sealed at once.
-            let seq = writer.write(entry.clone()).map_err(|e| e.to_string())?;
+            let seq = writer
+                .write(entry.clone())
+                .map_err(|e| halt(e.to_string()))?;
             if seq.is_none() {
-                return Err("the tombstone was not written at this level".to_string());
+                return Err(halt(
+                    "the tombstone was not written at this level".to_string(),
+                ));
             }
             writer.seal(now).map_err(|e| e.to_string())?;
             // 2. the record line, synced.
             append_record(&record, &entry)?;
             // 3. the move.
             move_file(&listed_one.path, &target)
-                .map_err(|e| stuck(&name, &retired.moved_to, &e))?;
+                .map_err(|e| stuck(&name, &retired.moved_to, &e, moved.len()))?;
             moved.push(name);
         }
         Ok(moved)
@@ -964,9 +1269,26 @@ mod native {
         let instance = first.instance.clone();
         let who = shown(&instance);
         let record = read_record(directory, &instance);
-        let present = |r: &RetiredSegment| report.segments.iter().any(|s| s.name == r.segment);
-        let accounted: Vec<&RetiredSegment> = record.iter().filter(|r| !present(r)).collect();
+        // A segment is its name and its final seal: a name the record holds
+        // may belong to a later segment now, which is not the one retired.
+        let here: std::collections::HashSet<(&str, &str)> = report
+            .segments
+            .iter()
+            .map(|s| (s.name.as_str(), s.head.as_str()))
+            .collect();
+        let present = |r: &RetiredSegment| here.contains(&(r.segment.as_str(), r.seal.as_str()));
+        let accounted: Vec<&RetiredSegment> =
+            record.segments.iter().filter(|r| !present(r)).collect();
         let mut notes = Vec::new();
+        if record.damaged > 0 {
+            notes.push(format!(
+                "noted retention: the retention record for {who} is damaged: {} line{} could \
+                 not be read and {} skipped, so what follows is said from the lines that could",
+                record.damaged,
+                if record.damaged == 1 { "" } else { "s" },
+                if record.damaged == 1 { "was" } else { "were" },
+            ));
+        }
         let prev = match &first.prev {
             Prev::Seal(h) => Some(h.as_str()),
             Prev::Genesis => None,
@@ -998,7 +1320,7 @@ mod native {
             )),
             (None, None) => {}
         }
-        for r in record.iter().filter(|r| present(r)) {
+        for r in record.segments.iter().filter(|r| present(r)) {
             notes.push(format!(
                 "noted retention: segment {} is named by the retention record but is still in \
                  the directory: a move did not finish, and the next start finishes it",
@@ -1048,6 +1370,18 @@ mod native {
                     .map(|(_, instance)| instance)
                     .unwrap_or_else(|| config.instance.clone()),
             };
+            // Both faces refuse what the graph face could not name.
+            if oxrdf::NamedNode::new(instance.as_str()).is_err()
+                || oxrdf::NamedNode::new(subject(&instance)).is_err()
+            {
+                return Err(Error::InvalidArgument {
+                    name: "instance".to_string(),
+                    detail: format!(
+                        "expected an instance name or IRI that is a valid IRI, got {}",
+                        shown(&instance)
+                    ),
+                });
+            }
             let turtle = match opt(inv, "as")? {
                 None | Some(TEXT_PLAIN_BARE) => false,
                 Some(TURTLE) => true,
@@ -1077,16 +1411,17 @@ mod native {
             } else {
                 Vec::new()
             };
-            let would: Vec<(String, &str)> =
-                plan(&listed, policy, now, open.as_deref(), protected.as_deref())
-                    .into_iter()
-                    .map(|p| (listed[p.index].header.name.clone(), p.bound))
-                    .collect();
+            let planned = plan(&listed, policy, now, open.as_deref(), protected.as_deref());
+            let would: Vec<(String, &str)> = planned
+                .retire
+                .iter()
+                .map(|p| (listed[p.index].header.name.clone(), p.bound))
+                .collect();
             let record = read_record(&directory, &instance);
             let body = if turtle {
-                render_turtle(&instance, policy, &would, &record)
+                render_turtle(&instance, policy, &would, &record.segments)
             } else {
-                render_text(&instance, policy, &would, &record)
+                render_text(&instance, policy, &would, planned.deferred, &record)
             };
             let media = if turtle { TURTLE } else { TEXT_PLAIN_BARE };
             Ok(Representation::new(
@@ -1137,7 +1472,8 @@ mod native {
         instance: &str,
         policy: &RetentionPolicy,
         would: &[(String, &str)],
-        record: &[RetiredSegment],
+        deferred: bool,
+        record: &Record,
     ) -> String {
         let mut out = format!("retention {}\n", shown(instance));
         out.push_str(&format!(
@@ -1164,12 +1500,22 @@ mod native {
                 out.push_str(&format!("  {} bound={bound}\n", shown(name)));
             }
         }
+        if deferred {
+            out.push_str(&format!("{DEFERRED}\n"));
+        }
+        let n = record.segments.len();
         out.push_str(&format!(
-            "record {} segment{} retired\n",
-            record.len(),
-            if record.len() == 1 { "" } else { "s" }
+            "record {n} segment{} retired\n",
+            if n == 1 { "" } else { "s" }
         ));
-        for r in record {
+        if record.damaged > 0 {
+            out.push_str(&format!(
+                "record damaged: {} line{} could not be read\n",
+                record.damaged,
+                if record.damaged == 1 { "" } else { "s" }
+            ));
+        }
+        for r in &record.segments {
             out.push_str(&format!(
                 "  {} seal={} entries={} bound={} moved-to={} at {}\n",
                 shown(&r.segment),
@@ -1201,9 +1547,8 @@ mod native {
         use oxrdf::{vocab::xsd, Literal, NamedNode, Triple};
         let log = |l: &str| NamedNode::new_unchecked(format!("{LOG_NS}{l}"));
         let rdf_type = NamedNode::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
-        let Ok(subject) = NamedNode::new(subject(instance)) else {
-            return String::new();
-        };
+        // Checked by the caller, which refuses the argument otherwise.
+        let subject = NamedNode::new_unchecked(subject(instance));
         let mut triples = vec![Triple::new(
             subject.clone(),
             rdf_type.clone(),

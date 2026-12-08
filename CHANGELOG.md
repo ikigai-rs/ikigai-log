@@ -13,6 +13,12 @@ with the first release that changes a public name.
   `archive`, after a `log:Tombstone` entry and a line in a per-instance `{instance}.retired`
   record file. `urn:log:verify` reads the record and says in a sentence whether it accounts for
   the start of the chain; the verdict is unchanged. New Source `urn:log:retention`.
+- A segment is retired only once the open segment opened in a later second, so a retired
+  segment's name is never taken again; a log whose clock is held back retires nothing until the
+  clock moves on, and the preview says so. Recovery and verify match a recorded segment by its
+  name and its final seal. A segment is summarized by streaming, so one over the 16 MiB read
+  budget is retired too. An `archive` with a `..` component is refused naming
+  `retention.archive`. A record line that cannot be read is skipped and verify counts it.
 - A default config retires nothing. A directory pruned by hand before this release verifies
   `OK`, with a sentence saying so.
 - `retention::check_config`, `RETENTION_FAILED` (the `reason=retention-failed` token),

@@ -953,3 +953,463 @@ fn only_the_bounded_instance_in_a_shared_directory_retires() {
     assert!(!record_path(dir.path(), "urn:ikigai:instance:bug:other").exists());
     assert_eq!(record_lines(dir.path()).len(), 4);
 }
+
+// ---- second rework of PR 69 ----------------------------------------------
+
+/// The `@name` of every segment file in `dir`.
+fn names(dir: &Path) -> Vec<String> {
+    files(dir, "log")
+        .iter()
+        .map(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .find_map(|l| l.strip_prefix("@name"))
+                .unwrap()
+                .trim()
+                .to_string()
+        })
+        .collect()
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    files(dir, "log")
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        .collect()
+}
+
+/// No segment IRI and no file name is both archived and live.
+fn assert_disjoint(dir: &Path, archive: &Path) {
+    let live = names(dir);
+    for name in names(archive) {
+        assert!(!live.contains(&name), "{name} is archived and live");
+    }
+    let live = file_names(dir);
+    for file in file_names(archive) {
+        assert!(!live.contains(&file), "{file} is archived and live");
+    }
+}
+
+fn source(handle: &Arc<LogHandle>, iri: &str, args: &[(&str, &str)]) -> Result<String, String> {
+    let mut r = Request::new(Verb::Source, Iri::parse(iri).unwrap());
+    for (k, v) in args {
+        r = r.with_arg(*k, ArgRef::Inline(v.as_bytes().to_vec()));
+    }
+    futures::executor::block_on(kernel(handle).issue(r, &Capability::root()))
+        .map(|repr| String::from_utf8(repr.bytes.to_vec()).unwrap())
+        .map_err(|e| e.to_string())
+}
+
+/// Point A, first reproduction: rotations a fraction of a second apart with a
+/// bound of 2. A segment is retired only once the clock has left the second
+/// it opened in, so its name is never taken again.
+#[test]
+fn rotations_inside_one_second_never_reuse_a_retired_name() {
+    let dir = Scratch::new("one-second");
+    let archive = Scratch::new("one-second-archive");
+    let p = RetentionPolicy {
+        max_segments: Some(2),
+        ..policy(archive.path())
+    };
+    let handle = Arc::new(LogHandle::new(None, None, config(dir.path(), p)));
+    handle.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+    // Four rotations inside one second: nothing may be retired yet.
+    for i in 1..=4 {
+        handle.write(msg(T0 + i * 100 - 50)).unwrap();
+        handle.rotate(at(T0 + i * 100)).unwrap();
+        assert_eq!(handle.retention_error(), None);
+    }
+    assert!(files(archive.path(), "log").is_empty());
+    let text = issue(&handle, RETENTION_IRI, &[]);
+    assert!(
+        text.contains("a log whose clock is held back retires nothing until the clock moves on"),
+        "{text}"
+    );
+    // Then on, four rotations a fraction of a second apart in each of the
+    // next three seconds.
+    for second in 1..=3 {
+        for i in 1..=4 {
+            let t = T0 + second * 1_000 + i * 100;
+            handle.write(msg(t - 50)).unwrap();
+            handle.rotate(at(t)).unwrap();
+            assert_eq!(handle.retention_error(), None, "retention is not stuck");
+            assert_disjoint(dir.path(), archive.path());
+        }
+    }
+    let retired = files(archive.path(), "log").len();
+    assert!(retired >= 12, "{retired}");
+    assert_eq!(record_lines(dir.path()).len(), retired);
+    handle.close(at(T0 + 4_000)).unwrap();
+    let report = verify(dir.path());
+    assert_ok(&report);
+    // Every sentence is true: this many were moved out, none was lost, none
+    // is half moved.
+    assert!(
+        report.contains(&format!(
+            "{retired} segments of urn:ikigai:instance:bug:ret were moved out by retention"
+        )),
+        "{report}"
+    );
+    assert!(!report.contains("removed by hand or lost"), "{report}");
+    assert!(!report.contains("a move did not finish"), "{report}");
+    assert!(!report.contains("more was removed"), "{report}");
+}
+
+/// Point A, second reproduction: four rotations in one second with a bound of
+/// 2, close, the operator empties the archive, start again.
+#[test]
+fn an_emptied_archive_and_a_restart_move_nothing_without_a_tombstone() {
+    let dir = Scratch::new("emptied");
+    let archive = Scratch::new("emptied-archive");
+    let p = RetentionPolicy {
+        max_segments: Some(2),
+        ..policy(archive.path())
+    };
+    let handle = LogHandle::new(None, None, config(dir.path(), p.clone()));
+    handle.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+    for i in 1..=4 {
+        handle.write(msg(T0 + i * 100 - 50)).unwrap();
+        handle.rotate(at(T0 + i * 100)).unwrap();
+    }
+    handle.close(at(T0 + 500)).unwrap();
+    for f in files(archive.path(), "log") {
+        std::fs::remove_file(f).unwrap();
+    }
+    let before = file_names(dir.path());
+    let tombs = tombstones(dir.path());
+
+    let handle = LogHandle::new(None, None, config(dir.path(), p));
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 600))
+        .unwrap();
+    assert_eq!(handle.retention_error(), None);
+    handle.close(at(T0 + 700)).unwrap();
+    assert!(files(archive.path(), "log").is_empty(), "nothing moved");
+    for f in &before {
+        assert!(dir.path().join(f).exists(), "{f} was moved");
+    }
+    assert_eq!(tombstones(dir.path()), tombs);
+    let report = verify(dir.path());
+    assert_ok(&report);
+    assert!(report.contains(", 0 broken"), "{report}");
+    assert!(!report.contains("a move did not finish"), "{report}");
+}
+
+/// Point A: a record line that names a live segment by name, but with another
+/// seal (what the release before this fix could leave), is a different
+/// segment. Recovery leaves it; verify does not call it an unfinished move.
+#[test]
+fn recovery_matches_a_segment_by_its_seal_not_its_name() {
+    let dir = Scratch::new("by-seal");
+    let archive = Scratch::new("by-seal-archive");
+    let handle = build(dir.path(), RetentionPolicy::default(), 3);
+    handle.close(at(T0 + 40_000)).unwrap();
+    let live = names(dir.path());
+    let prefixes = BTreeMap::from([("log".to_string(), LOG_NS.to_string())]);
+    let mut text = String::new();
+    for name in &live {
+        let line = Entry::new(at(T0 + 40_500), TOMBSTONE_CLASS, name.clone())
+            .with("seal", format!("sha256:{}", "0".repeat(64)))
+            .with("entries", "1")
+            .with("first", at(T0).render())
+            .with("last", at(T0).render())
+            .with("bound", "count")
+            .with(
+                "moved-to",
+                archive.path().join("x.log").display().to_string(),
+            )
+            .render(&prefixes)
+            .unwrap();
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(record_path(dir.path(), "urn:ikigai:instance:bug:ret"), text).unwrap();
+    let before = file_names(dir.path());
+    let p = RetentionPolicy {
+        max_segments: Some(100),
+        ..policy(archive.path())
+    };
+    let handle = LogHandle::new(None, None, config(dir.path(), p));
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 50_000))
+        .unwrap();
+    assert_eq!(handle.retention_error(), None);
+    handle.close(at(T0 + 51_000)).unwrap();
+    assert!(files(archive.path(), "log").is_empty());
+    for f in &before {
+        assert!(dir.path().join(f).exists(), "{f} was moved");
+    }
+    let report = verify(dir.path());
+    assert_ok(&report);
+    assert!(!report.contains("a move did not finish"), "{report}");
+}
+
+/// Point A: a clock held back clamps every new segment to the second the
+/// open one started in; nothing is retired, the preview says why, and it is
+/// not an error.
+#[test]
+fn a_held_back_clock_retires_nothing_and_says_so() {
+    let dir = Scratch::new("held-back");
+    let archive = Scratch::new("held-back-archive");
+    let p = RetentionPolicy {
+        max_segments: Some(2),
+        ..policy(archive.path())
+    };
+    let handle = Arc::new(LogHandle::new(None, None, config(dir.path(), p)));
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 100_000))
+        .unwrap();
+    for i in 1..=5 {
+        handle.write(msg(T0 + i * 1_000)).unwrap();
+        handle.rotate(at(T0 + i * 1_000 + 500)).unwrap();
+    }
+    assert_eq!(handle.retention_error(), None);
+    assert!(files(archive.path(), "log").is_empty());
+    assert!(record_lines(dir.path()).is_empty());
+    assert_eq!(tombstones(dir.path()), 0);
+    let text = issue(&handle, RETENTION_IRI, &[]);
+    assert!(text.contains("would retire nothing now"), "{text}");
+    assert!(
+        text.contains("deferred: a segment that opened in the same second as the open segment"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a log whose clock is held back retires nothing until the clock moves on"),
+        "{text}"
+    );
+}
+
+/// Point B: a segment over the 16 MiB read budget is summarized by streaming,
+/// lines longer than the line budget included, and retired.
+#[test]
+fn a_segment_over_the_read_budget_is_retired() {
+    let dir = Scratch::new("big");
+    let archive = Scratch::new("big-archive");
+    let handle = build(dir.path(), RetentionPolicy::default(), 0);
+    let long = "x".repeat(100_000);
+    for i in 0..170 {
+        handle
+            .write(
+                Entry::new(at(T0 + 1 + i), MESSAGE_CLASS, "urn:ikigai:instance:bug:ret")
+                    .with("msg", long.clone()),
+            )
+            .unwrap();
+        handle.write(msg(T0 + 1 + i)).unwrap();
+    }
+    handle.close(at(T0 + 1_000)).unwrap();
+    let big = files(dir.path(), "log").remove(0);
+    let size = std::fs::metadata(&big).unwrap().len();
+    assert!(size > 16_777_216, "{size}");
+    let text = std::fs::read_to_string(&big).unwrap();
+    let body = &text[text.find("\n\n").unwrap() + 2..];
+    let entries = body
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .count();
+    drop(text);
+
+    let p = RetentionPolicy {
+        max_bytes: Some(1_000_000),
+        ..policy(archive.path())
+    };
+    let handle = LogHandle::new(None, None, config(dir.path(), p));
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 10_000))
+        .unwrap();
+    for i in 1..=4 {
+        handle.rotate(at(T0 + 10_000 + i * 10_000)).unwrap();
+    }
+    assert_eq!(handle.retention_error(), None);
+    assert!(archive.path().join(big.file_name().unwrap()).exists());
+    let lines = record_lines(dir.path());
+    assert!(
+        lines[0].contains(&format!("entries={entries} ")),
+        "{entries}: {lines:?}"
+    );
+}
+
+/// Point C: an archive with a `..` component is refused naming the key, at
+/// load and at runtime, and nothing is written or created.
+#[test]
+fn an_archive_with_a_parent_component_is_refused_naming_the_key() {
+    let dir = Scratch::new("dotdot");
+    let home = Scratch::new("dotdot-home");
+    let sneaky = dir.path().join("missing").join("..");
+    write_layer(
+        home.path(),
+        &format!(
+            "directory = {:?}\n[retention]\nmax_segments = 1\narchive = {:?}\n",
+            dir.path().display().to_string(),
+            sneaky.display().to_string()
+        ),
+    );
+    let err = ikigai_log::load::complete_in(home.path(), None, LogConfig::default()).unwrap_err();
+    assert!(err.to_string().contains("retention.archive"), "{err}");
+
+    let p = RetentionPolicy {
+        max_segments: Some(1),
+        ..policy(&sneaky)
+    };
+    let handle = build(dir.path(), p, 3);
+    let why = handle.retention_error().expect("refused");
+    assert!(why.contains("retention.archive"), "{why}");
+    assert!(!dir.path().join("missing").exists());
+    assert_eq!(tombstones(dir.path()), 0);
+    assert!(record_lines(dir.path()).is_empty());
+    assert_ok(&verify(dir.path()));
+}
+
+/// Point D.1: twelve segments that share one start time (a held-back clock)
+/// are ordered by their `@prev` links, not by an unpadded name suffix.
+#[test]
+fn segments_sharing_one_start_time_retire_in_chain_order() {
+    let dir = Scratch::new("ties");
+    let archive = Scratch::new("ties-archive");
+    let p = RetentionPolicy {
+        max_segments: Some(2),
+        ..policy(archive.path())
+    };
+    let handle = Arc::new(LogHandle::new(None, None, config(dir.path(), p)));
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 100_000))
+        .unwrap();
+    for _ in 1..=11 {
+        handle.write(msg(T0)).unwrap();
+        handle.rotate(at(T0)).unwrap();
+    }
+    assert_eq!(handle.retention_error(), None);
+    // The clock moves on: the twelve are older than the open segment's second.
+    handle.write(msg(T0 + 200_000)).unwrap();
+    handle.rotate(at(T0 + 200_000)).unwrap();
+    assert_eq!(handle.retention_error(), None);
+    assert_eq!(files(archive.path(), "log").len(), 10);
+    assert_eq!(files(dir.path(), "log").len(), 3);
+    handle.close(at(T0 + 201_000)).unwrap();
+    let report = verify(dir.path());
+    assert_ok(&report);
+    assert!(report.contains("10 segments of"), "{report}");
+}
+
+/// Point D.2: one invalid byte in the record skips that line only, and
+/// verify says the record is damaged and how many lines it could not read.
+#[test]
+fn a_damaged_record_line_is_skipped_and_said() {
+    let dir = Scratch::new("damaged");
+    let archive = Scratch::new("damaged-archive");
+    let p = RetentionPolicy {
+        max_segments: Some(2),
+        ..policy(archive.path())
+    };
+    let handle = build(dir.path(), p, 5);
+    handle.close(at(T0 + 60_000)).unwrap();
+    let path = record_path(dir.path(), "urn:ikigai:instance:bug:ret");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at_byte = bytes.iter().position(|&b| b == b'/').unwrap();
+    bytes[at_byte] = 0xFF; // inside the first line's moved-to path
+    std::fs::write(&path, bytes).unwrap();
+    let report = verify(dir.path());
+    assert_ok(&report);
+    assert!(
+        report.contains("is damaged: 1 line could not be read and was skipped"),
+        "{report}"
+    );
+    assert!(
+        report.contains("2 segments of urn:ikigai:instance:bug:ret were moved out by retention"),
+        "{report}"
+    );
+    assert!(!report.contains("removed by hand or lost"), "{report}");
+    let handle = Arc::new(handle);
+    let text = issue(&handle, RETENTION_IRI, &[]);
+    assert!(
+        text.contains("record damaged: 1 line could not be read"),
+        "{text}"
+    );
+}
+
+/// Point D.3: the record is read in one indexed pass.
+#[test]
+fn a_record_of_a_hundred_thousand_lines_is_read_in_one_pass() {
+    let dir = Scratch::new("long-record");
+    build(dir.path(), RetentionPolicy::default(), 1)
+        .close(at(T0 + 20_000))
+        .unwrap();
+    let prefixes = BTreeMap::from([("log".to_string(), LOG_NS.to_string())]);
+    let mut text = String::new();
+    for i in 0..100_000u64 {
+        let line = Entry::new(at(T0 - 1_000), TOMBSTONE_CLASS, format!("urn:log:old:{i}"))
+            .with("seal", format!("sha256:{i:064x}"))
+            .with("entries", "1")
+            .with("first", at(T0 - 2_000).render())
+            .with("last", at(T0 - 2_000).render())
+            .with("bound", "count")
+            .with("moved-to", format!("/archive/{i}.log"))
+            .render(&prefixes)
+            .unwrap();
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(record_path(dir.path(), "urn:ikigai:instance:bug:ret"), text).unwrap();
+    let started = std::time::Instant::now();
+    let report = verify(dir.path());
+    let took = started.elapsed();
+    assert!(report.contains(" OK "), "{report}");
+    // The quadratic read took over 7 s for this (send-back point D.3); one
+    // pass takes well under a second even unoptimized.
+    assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+}
+
+/// Point E.1: an `instance=` that is not a valid IRI part is refused naming
+/// `instance`, on both faces.
+#[test]
+fn an_instance_that_is_not_an_iri_is_refused_on_both_faces() {
+    let dir = Scratch::new("bad-instance");
+    let handle = build(dir.path(), RetentionPolicy::default(), 0);
+    for bad in ["a b", "a>b", "a\u{0}b"] {
+        for face in ["text/plain", "text/turtle"] {
+            let err =
+                source(&handle, RETENTION_IRI, &[("instance", bad), ("as", face)]).unwrap_err();
+            assert!(err.contains("instance"), "{bad:?} {face}: {err}");
+        }
+    }
+}
+
+/// Point E.2: a segment that cannot be retired says what this run did and
+/// did not do.
+#[test]
+fn a_segment_that_does_not_chain_halts_with_what_was_done() {
+    for (corrupt, done) in [
+        (0usize, "this run retired nothing before it"),
+        (1, "this run retired 1 older segment first"),
+    ] {
+        let dir = Scratch::new("halt");
+        let archive = Scratch::new("halt-archive");
+        build(dir.path(), RetentionPolicy::default(), 4)
+            .close(at(T0 + 50_000))
+            .unwrap();
+        // Drop the last seal of one closed segment: its head no longer is
+        // what its successor's @prev names.
+        let victim = files(dir.path(), "log").remove(corrupt);
+        let text = std::fs::read_to_string(&victim).unwrap();
+        let cut = text.rfind("#seal ").unwrap();
+        std::fs::write(&victim, &text[..cut]).unwrap();
+        let p = RetentionPolicy {
+            max_segments: Some(1),
+            ..policy(archive.path())
+        };
+        let handle = LogHandle::new(None, None, config(dir.path(), p));
+        handle
+            .open(Vocabulary::shared_builtin(), at(T0 + 60_000))
+            .unwrap();
+        let why = handle.retention_error().expect("halted");
+        assert!(why.contains("was not retired"), "{why}");
+        assert!(why.contains("does not chain from it"), "{why}");
+        assert!(why.contains(done), "{why}");
+        assert!(
+            why.contains("no newer segment is retired until it is"),
+            "{why}"
+        );
+        assert_eq!(files(archive.path(), "log").len(), corrupt);
+        assert!(victim.exists());
+    }
+}

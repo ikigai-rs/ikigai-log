@@ -1002,7 +1002,7 @@ archive        = "/var/log/ikigai/archive"
 Any or all of the three bounds, whichever is met first. The default is every bound `"never"`:
 nothing is ever retired. A bound is a positive integer or `"never"` (zero is refused), and a
 live bound with no `archive` is a config error naming `retention.archive`, and so is an
-`archive` that resolves to the log directory itself. A change takes effect at the next
+`archive` that resolves to the log directory itself or has a `..` component. A change takes effect at the next
 rotation or start, whether it came from a file or through `urn:log:config` (which merges the
 table key-wise, refuses it naming the key before anything takes effect, and records each
 changed key as a `log:ConfigChange`).
@@ -1014,7 +1014,14 @@ Never the open segment, and never the segment the open one chains from (which co
 `max_segments` and `max_bytes`). When one segment meets several bounds, the one recorded is
 the first of `count`, `age`, `size`. Its age is judged from when its successor opened, so
 deciding reads only segment headers and sizes; a segment's content is read only when it is
-retired. With every bound `"never"`, a rotation lists no directory and reads no segment.
+retired, line by line, so a segment of any size can be. With every bound `"never"`, a
+rotation lists no directory and reads no segment.
+
+A segment's file name and IRI carry the second it opened in, so a segment is retired only once
+the open segment opened in a later second; then no later segment can take its name again. A
+log whose clock is held back retires nothing until the clock moves on, and the preview of
+`urn:log:retention` says so in a sentence; it is not an error.
+
 It runs at a rotation and at process start, and there is no timer. For each segment, in this
 order, so a crash is finished by the next start: a `log:Tombstone` entry in the open segment
 (sealed at once); one line in the per-instance record file `{instance}.retired`, beside the
@@ -1023,7 +1030,9 @@ with `reason=retention-failed`, is readable from `LogHandle::retention_error`, a
 keeps writing.
 
 The next start finishes what a crash left, from the tombstones in the open segment and the one
-it chains from, and from the record (a rotation does so only after a failure). An unfinished
+it chains from, and from the record (a rotation does so only after a failure). A segment is
+matched by its name and its final seal, never by its name alone, and the open segment and the
+one it chains from are never moved this way. An unfinished
 move goes to the `archive` configured now; when that is not where the record says, one more
 record line says where it went, and the last line for a segment wins. It stops at the oldest
 segment that cannot move, because retiring past it would leave a hole. An archive file of the
@@ -1032,7 +1041,9 @@ same name is never overwritten: the same bytes finish the move, other bytes are 
 `urn:log:verify` reads the record and says, in a sentence and with its verdict unchanged,
 whether the record accounts for the start of the chain, whether older segments were removed
 by hand or lost, whether more was removed than was recorded, and whether a move did not
-finish. `urn:log:retention` (Source only, `text/plain` or `as=text/turtle`) shows the policy,
+finish, judging each segment by its name and its final seal. A record line it cannot read (not
+UTF-8, or not a tombstone line) is skipped, and verify says how many it skipped. The record
+grows by one line per retired segment and is never compacted. `urn:log:retention` (Source only, `text/plain` or `as=text/turtle`) shows the policy,
 a preview of what it would retire now, and the record. Nothing triggers retention.
 
 `verify entries=N` counts only the segments still walked, so it stops fitting after

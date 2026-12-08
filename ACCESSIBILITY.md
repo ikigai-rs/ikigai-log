@@ -44,9 +44,12 @@ This is a library a host uses to write and read its log. People read its files w
   of urn:ikigai:instance:x were moved out by retention, and the first remaining segment's @prev
   equals the last recorded seal sha256:…`. `urn:log:retention` answers the policy, a preview and
   the record as text or Turtle. A retention failure is one `log:Error` entry with
-  `reason=retention-failed` and a message, one sentence, for example `segment … could not be
-  moved to …: …; no newer segment is retired until it moves, because retiring past it would
-  leave a hole in the chain`.
+  `reason=retention-failed` and a message, one sentence that says what this run did and did
+  not do, for example `segment … could not be moved to …: …; this run retired nothing before
+  it, and no newer segment is retired until it moves, because retiring past it would leave a
+  hole in the chain`. Verify says a damaged record in one sentence (`noted retention: the
+  retention record for … is damaged: 1 line could not be read and was skipped, …`), and the
+  preview says in one line when a held-back clock defers retention (`deferred: …`).
 - **Other text answers**: `urn:log:write` answers the new entry's IRI, or says in words why
   nothing was written (`closed: no segment is open, …`, `filtered: … is below this segment's
   level …`); `urn:log:segments` lists
@@ -108,7 +111,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Quoted input in errors, findings and endpoint answers | Pass | `tests/error_text.rs`, run by `cargo test` with the tools and date above. Checks control/bidirectional character escaping and unchanged printable text, including streaming errors and report segment names; does not evaluate error comprehension. |
 | Timestamp bounds and payload round trips | Pass | `tests/audit_3436.rs`: `out_of_format_timestamps_are_refused_before_writing` and `timestamp_endpoints_and_payloads_survive_lines_and_turtle`, run by `cargo test` with the tools and date above. Checks printable rejection beyond year 9999 and supported timestamp/payload round trips; no assistive technology check. |
 | Damaged-file report | Pass | `tests/audit_904.rs`: `r8_a_damaged_segment_in_the_directory_is_reported`, run by `cargo test` with the tools and date above. Checks a `segment … BROKEN` line for a damaged file, not its presentation by a host. |
-| Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` (Cargo with rustc on macOS, ledger #4812 branch): checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
+| Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
