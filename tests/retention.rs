@@ -821,6 +821,18 @@ fn an_archive_equal_to_the_log_directory_is_refused_naming_the_key() {
     let err = ikigai_log::load::complete_in(home.path(), None, LogConfig::default()).unwrap_err();
     assert!(err.to_string().contains("retention.archive"), "{err}");
 
+    // Through a directory that does not exist yet and back (send-back C).
+    write_layer(
+        home.path(),
+        &format!(
+            "directory = {:?}\n[retention]\nmax_segments = 1\narchive = {:?}\n",
+            dir.path().display().to_string(),
+            dir.path().join("missing").join("..").display().to_string()
+        ),
+    );
+    let err = ikigai_log::load::complete_in(home.path(), None, LogConfig::default()).unwrap_err();
+    assert!(err.to_string().contains("retention.archive"), "{err}");
+
     // A policy built in code reaches the writer without the loader: refused
     // there, once, and nothing moves.
     let p = RetentionPolicy {
