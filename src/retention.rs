@@ -1208,7 +1208,7 @@ mod native {
                 halt(format!("{} has no file name", shown_path(&listed_one.path)))
             })?;
             let successor = &listed[p.index + 1];
-            let summary = summarize(&listed_one.path).map_err(&halt)?;
+            let summary = summarize(&listed_one.path).map_err(halt)?;
             // Closed means a later segment names it: its successor's @prev is
             // the seal recorded, and it must be this segment's head.
             let Prev::Seal(seal) = &successor.header.prev else {
