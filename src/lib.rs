@@ -206,8 +206,10 @@ pub use line::{
     FORMAT_VERSION,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use retention::{record_path, RetiredSegment};
-pub use retention::{RetentionPolicy, RECORD_EXTENSION, RETENTION_IRI, TOMBSTONE_CLASS};
+pub use retention::{check_config, record_path, RetiredSegment};
+pub use retention::{
+    RetentionPolicy, RECORD_EXTENSION, RETENTION_FAILED, RETENTION_IRI, TOMBSTONE_CLASS,
+};
 #[cfg(not(target_family = "wasm"))]
 pub use segments::{
     session_capability, SegmentEndpoint, SegmentsEndpoint, SessionTrailEndpoint, VerifyEndpoint,

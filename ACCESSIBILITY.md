@@ -44,7 +44,9 @@ This is a library a host uses to write and read its log. People read its files w
   of urn:ikigai:instance:x were moved out by retention, and the first remaining segment's @prev
   equals the last recorded seal sha256:…`. `urn:log:retention` answers the policy, a preview and
   the record as text or Turtle. A retention failure is one `log:Error` entry with
-  `reason=retention-failed` and a message.
+  `reason=retention-failed` and a message, one sentence, for example `segment … could not be
+  moved to …: …; no newer segment is retired until it moves, because retiring past it would
+  leave a hole in the chain`.
 - **Other text answers**: `urn:log:write` answers the new entry's IRI, or says in words why
   nothing was written (`closed: no segment is open, …`, `filtered: … is below this segment's
   level …`); `urn:log:segments` lists

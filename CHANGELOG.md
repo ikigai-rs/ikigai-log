@@ -15,8 +15,22 @@ with the first release that changes a public name.
   the start of the chain; the verdict is unchanged. New Source `urn:log:retention`.
 - A default config retires nothing. A directory pruned by hand before this release verifies
   `OK`, with a sentence saying so.
-- The tombstone's keys (`seal`, `entries`, `first`, `last`, `bound`, `moved-to`) are not yet
-  bound in `vocabulary.ttl`; that is a vocabulary change and a deploy.
+- `retention::check_config`, `RETENTION_FAILED` (the `reason=retention-failed` token),
+  `RetiredSegment`, `record_path`, `RECORD_EXTENSION`, `RETENTION_IRI`, `TOMBSTONE_CLASS`,
+  `RetentionPatch`, and the `retention` fields of `LogConfig` and `Patch`. `urn:log:config`
+  takes `[retention]` like `[seal]` and `[rotation]`, and its graph face states the policy.
+- Vocabulary: the tombstone's columns are bound (`log:finalSeal` `seal=`, `log:entryCount`
+  `entries=`, `log:firstEntryTime` `first=`, `log:lastEntryTime` `last=`,
+  `log:retentionBound` `bound=`, `log:movedTo` `moved-to=`), and `log:Retention`,
+  `log:RetentionPolicy`, `log:retentionPolicy`, `log:maxSegments`, `log:maxAgeMillis`,
+  `log:maxBytes`, `log:archiveDirectory`, `log:wouldRetire` and `log:retired` are new. The
+  published `/ns/log` needs a deploy at release.
+
+### Upgrading
+
+- `LogConfig` and `Patch` gained a public field each and are not `#[non_exhaustive]`, so code
+  that builds either with a full struct literal (no `..Default::default()`) stops compiling;
+  add `retention: Default::default()`.
 
 ### Downgrading
 

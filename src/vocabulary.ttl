@@ -638,6 +638,100 @@ log:Tombstone a rdfs:Class ;
     rdfs:label "Tombstone" ;
     rdfs:comment "A segment existed here, sealed thus, removed under this policy at this time. Retention and tamper-evidence otherwise conflict — a deleted segment and a tampered-away one are indistinguishable — and this is the resolution: the chain head outlives the payload, so an as-of query reaching into it gets \"redacted by retention\" rather than silence." .
 
+# The columns of a log:Tombstone line, which are also the lines of the
+# per-instance record file. No rdfs:domain: each describes a tombstone entry
+# and, in urn:log:retention's graph, the retired segment itself, two things
+# with no common class short of rdfs:Resource.
+
+log:finalSeal a rdf:Property ;
+    log:keyName "seal" ;
+    rdfs:range xsd:string ;
+    rdfs:label "finalSeal" ;
+    rdfs:comment "The chain head a retired segment ends at, tagged (sha256:…): the head its successor's @prev states. What a verifier compares with the first remaining segment's @prev to tell retention from removal by hand." .
+
+log:entryCount a rdf:Property ;
+    log:keyName "entries" ;
+    rdfs:range xsd:integer ;
+    rdfs:label "entryCount" ;
+    rdfs:comment "How many entries a retired segment held." .
+
+log:firstEntryTime a rdf:Property ;
+    log:keyName "first" ;
+    rdfs:range xsd:dateTime ;
+    rdfs:label "firstEntryTime" ;
+    rdfs:comment "The time of a retired segment's first entry." .
+
+log:lastEntryTime a rdf:Property ;
+    log:keyName "last" ;
+    rdfs:range xsd:dateTime ;
+    rdfs:label "lastEntryTime" ;
+    rdfs:comment "The time of a retired segment's last entry. Together with log:firstEntryTime, the span an as-of query reaching into a retired segment is told was redacted by retention." .
+
+log:retentionBound a rdf:Property ;
+    log:keyName "bound" ;
+    rdfs:range xsd:string ;
+    rdfs:label "retentionBound" ;
+    rdfs:comment "Which retention bound retired a segment, or would retire it now: one token of `count`, `age`, `size`. When one segment meets several, the first of that order is named." .
+
+log:movedTo a rdf:Property ;
+    log:keyName "moved-to" ;
+    rdfs:range xsd:string ;
+    rdfs:label "movedTo" ;
+    rdfs:comment "The path a retired segment was moved to, in the archive directory. Retention moves and never deletes; emptying or shipping the archive is the operator's. When a recovered move went to a corrected archive, the record's later line for that segment wins." .
+
+# The retention state of one instance, as urn:log:retention answers it, and
+# the policy as the config's graph face states it.
+
+log:Retention a rdfs:Class ;
+    rdfs:label "Retention" ;
+    rdfs:comment "The retention state of one instance: the policy in force, the segments it would retire now (a preview), and the segments the per-instance record says were retired. Named urn:log:retention:instance:{name}." .
+
+log:RetentionPolicy a rdfs:Class ;
+    rdfs:subClassOf log:Cadence ;
+    rdfs:label "RetentionPolicy" ;
+    rdfs:comment "When a closed segment is retired, and where it goes: three bounds rather than a cadence's two, whichever is met first, each stated with its own property, and a bound that is `never` stated with log:unbounded. A log:Cadence because it is one: bounds at which the writer acts on its own." .
+
+log:retentionPolicy a rdf:Property ;
+    rdfs:range log:RetentionPolicy ;
+    rdfs:label "retentionPolicy" ;
+    rdfs:comment "The retention policy of a log:Config, or the one in force for a log:Retention. No rdfs:domain, since it describes both." .
+
+log:maxSegments a rdf:Property ;
+    rdfs:domain log:RetentionPolicy ;
+    rdfs:range xsd:integer ;
+    rdfs:label "maxSegments" ;
+    rdfs:comment "Closed segments to keep, per instance. Always positive." .
+
+log:maxAgeMillis a rdf:Property ;
+    rdfs:domain log:RetentionPolicy ;
+    rdfs:range xsd:integer ;
+    rdfs:label "maxAgeMillis" ;
+    rdfs:comment "Retire a closed segment whose last entry is older than this many milliseconds. Always positive." .
+
+log:maxBytes a rdf:Property ;
+    rdfs:domain log:RetentionPolicy ;
+    rdfs:range xsd:integer ;
+    rdfs:label "maxBytes" ;
+    rdfs:comment "Total bytes of closed segments to keep, per instance. Always positive." .
+
+log:archiveDirectory a rdf:Property ;
+    rdfs:domain log:RetentionPolicy ;
+    rdfs:range xsd:string ;
+    rdfs:label "archiveDirectory" ;
+    rdfs:comment "Where a retired segment is moved. Never the log directory." .
+
+log:wouldRetire a rdf:Property ;
+    rdfs:domain log:Retention ;
+    rdfs:range log:Segment ;
+    rdfs:label "wouldRetire" ;
+    rdfs:comment "A segment the policy would retire now. A preview: reading it retires nothing." .
+
+log:retired a rdf:Property ;
+    rdfs:domain log:Retention ;
+    rdfs:range log:Segment ;
+    rdfs:label "retired" ;
+    rdfs:comment "A segment the per-instance record says retention moved out." .
+
 log:Dropped a rdfs:Class ;
     rdfs:subClassOf log:Entry ;
     log:minLevel log:always ;

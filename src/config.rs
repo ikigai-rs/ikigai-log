@@ -679,6 +679,10 @@ impl LogConfig {
         if let Some(rotation) = &rotation {
             say(&config, "rotationCadence", rotation.clone().into());
         }
+        let retention = node(&format!("{subject}#retention"));
+        if let Some(retention) = &retention {
+            say(&config, "retentionPolicy", retention.clone().into());
+        }
         for layer in &self.layers {
             say(
                 &config,
@@ -738,6 +742,9 @@ impl LogConfig {
             }
         }
 
+        if let Some(retention) = &retention {
+            triples.extend(self.retention.triples(retention));
+        }
         if let Some(instance) = node(&self.instance) {
             triples.push(typed(&instance, "Instance"));
         }
