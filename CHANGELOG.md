@@ -3,6 +3,26 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased (a patch release: additive API)
+
+### Added
+
+- Retention for closed segments (ledger #4812): a `[retention]` table in `log.toml`
+  (`max_segments`, `max_age_millis`, `max_bytes`, `archive`), `RetentionPolicy`,
+  `LogConfig::with_retention` and `LogHandle::retention_error`. A retired segment is moved to
+  `archive`, after a `log:Tombstone` entry and a line in a per-instance `{instance}.retired`
+  record file. `urn:log:verify` reads the record and says in a sentence whether it accounts for
+  the start of the chain; the verdict is unchanged. New Source `urn:log:retention`.
+- A default config retires nothing. A directory pruned by hand before this release verifies
+  `OK`, with a sentence saying so.
+- The tombstone's keys (`seal`, `entries`, `first`, `last`, `bound`, `moved-to`) are not yet
+  bound in `vocabulary.ttl`; that is a vocabulary change and a deploy.
+
+### Downgrading
+
+- ⚠ An older release refuses a `log.toml` that has `[retention]` (the error names the table).
+  Remove the table before downgrading.
+
 ## 0.15.1
 
 ### Added

@@ -149,6 +149,7 @@ const TRANSREPT: &str = "log-transrept";
 const CONFIG: &str = "log-config";
 const SEGMENTS: &str = "log-segments";
 const VERIFY: &str = "log-verify";
+const RETENTION: &str = "log-retention";
 const SEGMENT: &str = "log-segment";
 const SESSION_TRAIL: &str = "log-trail";
 
@@ -385,17 +386,17 @@ fn suite(log: &Log) -> Suite {
         .body_space(log.space.clone())
 }
 
-/// The walk saw the seven endpoints and their nine actions (config and the
+/// The walk saw the eight endpoints and their ten actions (config and the
 /// segment declare two each), and skipped nothing. An eighth
 /// endpoint bound without a line here would be held to a weaker standard; a
 /// declared action that binds nothing is a stale list.
 fn assert_shape(report: &Report) {
     assert_eq!(
-        report.endpoints, 7,
-        "write, transrept, config, segments, verify, session trail, segment: {report}"
+        report.endpoints, 8,
+        "write, transrept, config, segments, verify, retention, session trail, segment: {report}"
     );
     assert_eq!(
-        report.actions, 9,
+        report.actions, 10,
         "one action each, two for config (Source/Sink) and the segment (Exists/Source): {report}"
     );
     let skipped: Vec<String> = report.checks.skipped().map(|c| c.to_string()).collect();
@@ -444,7 +445,10 @@ fn conforms() {
     eprintln!("[live segment]\n{report}");
     assert!(report.is_clean(), "{report}");
     assert_shape(&report);
-    assert_unprobed(&report, &[CONFIG, SEGMENTS, VERIFY, SESSION_TRAIL, SEGMENT]);
+    assert_unprobed(
+        &report,
+        &[CONFIG, SEGMENTS, VERIFY, RETENTION, SESSION_TRAIL, SEGMENT],
+    );
 
     // The live tail is never served from the cache — the walk resolved it under
     // root more than once, and nothing stuck.
@@ -507,7 +511,10 @@ fn a_finished_segment_conforms_and_caches_under_its_file() {
     eprintln!("[finished segment]\n{report}");
     assert!(report.is_clean(), "{report}");
     assert_shape(&report);
-    assert_unprobed(&report, &[CONFIG, SEGMENTS, VERIFY, SESSION_TRAIL]);
+    assert_unprobed(
+        &report,
+        &[CONFIG, SEGMENTS, VERIFY, RETENTION, SESSION_TRAIL],
+    );
     assert_eq!(
         log.text(),
         before,

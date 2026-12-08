@@ -92,6 +92,8 @@ pub fn complete_in(
         effective.apply(&patch);
         effective.layers.push(path);
     }
+    // Judged on the merged result: `archive` may come from another layer.
+    effective.retention.check()?;
     Ok(effective)
 }
 

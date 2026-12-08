@@ -199,6 +199,8 @@ struct State {
     rotating: bool,
     /// Why the last attempted rotation failed, until one succeeds.
     rotation_error: Option<String>,
+    /// Why the last retention run failed, until one succeeds.
+    retention_error: Option<String>,
 }
 
 impl LogHandle {
@@ -226,6 +228,7 @@ impl LogHandle {
                 #[cfg(not(target_family = "wasm"))]
                 rotating: false,
                 rotation_error: None,
+                retention_error: None,
             }),
         }
     }
@@ -306,6 +309,7 @@ impl LogHandle {
         };
         state.writer = Writer::open_with(&state.config, vocabulary.clone(), now, options)?;
         state.vocabulary = Some(vocabulary);
+        Self::retain(&mut state, now);
         Ok(state.writer.is_some())
     }
 
@@ -609,7 +613,53 @@ impl LogHandle {
         let opened = writer.segment().to_string();
         state.writer = Some(writer);
         state.rotation_error = None;
+        Self::retain(&mut state, now);
         Ok(Some(opened))
+    }
+
+    /// Run retention for the open segment, under the lock the caller holds.
+    /// Never fatal: a failure lands once as `log:Error` and is kept for
+    /// [`retention_error`](Self::retention_error); the log keeps writing.
+    #[cfg(not(target_family = "wasm"))]
+    fn retain(state: &mut State, now: Timestamp) {
+        let policy = state.config.retention.clone();
+        let Some(writer) = state.writer.as_mut() else {
+            return;
+        };
+        match crate::retention::run(writer, &policy, now) {
+            Ok(_) => state.retention_error = None,
+            Err(message) => {
+                let first = state.retention_error.is_none();
+                state.retention_error = Some(message.clone());
+                if first {
+                    let entry = Entry::new(now, ERROR_CLASS, writer.segment().to_string())
+                        .with("reason", "retention-failed")
+                        .with("msg", message);
+                    let _ = writer.write(entry);
+                }
+            }
+        }
+    }
+
+    /// Why the last retention run failed, until one succeeds. The log records it
+    /// too: one `log:Error` with `reason=retention-failed` per run of failures.
+    pub fn retention_error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("log state")
+            .retention_error
+            .clone()
+    }
+
+    /// The segment the open one chains from, which retention never retires.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn predecessor_name(&self) -> Option<String> {
+        let state = self.state.lock().expect("log state");
+        state
+            .writer
+            .as_ref()
+            .and_then(|w| w.predecessor())
+            .map(|p| p.name.clone())
     }
 
     /// Why the last rotation this handle attempted failed, while the segment it
@@ -1793,6 +1843,10 @@ pub fn space_with_vocabulary(handle: Arc<LogHandle>, vocabulary: Arc<Vocabulary>
             SegmentsEndpoint::new(handle.clone()),
         )
         // ABOVE the template. Below it this is a segment named `verify`.
+        .bind(
+            Exact::new(crate::retention::RETENTION_IRI),
+            crate::retention::RetentionEndpoint::new(handle.clone()),
+        )
         .bind(
             Exact::new(VERIFY_IRI),
             VerifyEndpoint::new(handle.clone(), vocabulary.clone()),

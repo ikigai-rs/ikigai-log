@@ -928,7 +928,7 @@ say it:
 
 | key | takes effect at |
 |---|---|
-| `level`, `[seal]`, `[rotation]` | the next segment — a rotation or a process start |
+| `level`, `[seal]`, `[rotation]`, `[retention]` | the next segment — a rotation or a process start |
 | `destination`, `directory`, `instance` | the next process start |
 
 A rotation stays where its writer is: same directory, same instance name, same
@@ -974,6 +974,51 @@ integer or the word `"never"`: zero is a bound met before anything happened, so
 it is refused rather than read as "off". And a cadence change, like a level
 change, takes effect at the **next** segment — a cadence that shifted inside
 sealed content would make "was this segment sealed on schedule?" unanswerable.
+
+## Retention
+
+`[rotation]` only splits segments. `[retention]` bounds the directory: a closed segment that
+meets a bound is **moved** to an archive directory, never deleted. Emptying or shipping the
+archive is yours.
+
+```toml
+[retention]
+max_segments   = "never"    # closed segments to keep, per instance
+max_age_millis = "never"    # retire a closed segment whose last entry is older
+max_bytes      = "never"    # total bytes of closed segments, per instance
+archive        = "/var/log/ikigai/archive"
+```
+
+Any or all of the three bounds, whichever is met first. The default is every bound `"never"`:
+nothing is ever retired. A bound is a positive integer or `"never"` (zero is refused), and a
+live bound with no `archive` is a config error naming `retention.archive`. A change takes
+effect at the next rotation or start.
+
+Only whole, closed segments (ended by `log:Rotation` or `log:ProcessStop`, sealed) are
+retired, oldest first, from one instance's chain. Never the open segment, and never the
+segment the open one chains from (which counts toward `max_segments` and `max_bytes`).
+It runs at a rotation and at process start, and there is no timer. For each segment, in this
+order, so a crash is finished by the next start: a `log:Tombstone` entry in the open segment
+(sealed at once); one line in the per-instance record file `{instance}.retired`, beside the
+segments, synced; then the move. Retention is never fatal: a failure lands once as `log:Error`
+with `reason=retention-failed`, is readable from `LogHandle::retention_error`, and the log
+keeps writing.
+
+`urn:log:verify` reads the record and says, in a sentence and with its verdict unchanged,
+whether the record accounts for the start of the chain, whether older segments were removed
+by hand or lost, whether more was removed than was recorded, and whether a move did not
+finish. `urn:log:retention` (Source only, `text/plain` or `as=text/turtle`) shows the policy,
+a preview of what it would retire now, and the record. Nothing triggers retention.
+
+`verify entries=N` counts only the segments still walked, so it stops fitting after
+retention; state the `head=` instead.
+
+### Downgrading
+
+⚠ An older ikigai-log refuses a `log.toml` that has `[retention]`, because the top-level table
+denies unknown fields (the error names the table). Remove `[retention]` before downgrading. A
+downgraded release ignores the record file and the archive. After a re-upgrade the record still
+matches unless you pruned by hand in between, which verify reports.
 
 **A number worth knowing before you leave the defaults alone.** A segment of
 exactly the default `max_entries` (100,000) is 13.1 MB at ~138 B per resolution
