@@ -64,6 +64,10 @@ sha2 = "0.10"
 # crates still carry). Unused at runtime: nothing here generates randomness.
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
+# oxrdf 0.3.6 and later pull rand 0.10, which pulls getrandom 0.4: a second copy that
+# refuses to compile for wasm32-unknown-unknown until it names the same backend. Renamed so
+# both versions are named. Unused at runtime, as above.
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 same-file = "1" # file identity across appends, including on Windows
