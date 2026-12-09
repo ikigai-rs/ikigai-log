@@ -45,7 +45,7 @@
 <https://ikigai-rs.dev/ns/log> a owl:Ontology ;
     rdfs:label "ikigai-log vocabulary" ;
     rdfs:comment "The log's own terms: entry classes under log:Entry (a prov:Activity), the level ladder, and the key bindings that make the line format's key= columns into RDF. Also the transreptor's term table and the level dial's threshold table, embedded in the ikigai-log crate." ;
-    owl:versionInfo "0.15.2" .
+    owl:versionInfo "0.16.0" .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # The spine
@@ -378,7 +378,7 @@ log:verb a rdf:Property ;
     rdfs:domain log:Entry ;
     rdfs:range xsd:string ;
     rdfs:label "verb" ;
-    rdfs:comment "The verb the request was made with: on a log:Access as the door received it (an HTTP method, an ikigai verb), and on the kernel's own entries the ikigai verb it resolved with (ikigai-core's VERB_NOTE, written since 0.5.11). Domain log:Entry, not log:Access, since 0.15.2: both write the column, and a narrower domain would type every traced resolution a door request." .
+    rdfs:comment "The verb the request was made with: on a log:Access as the door received it (an HTTP method, an ikigai verb), and on the kernel's own entries the ikigai verb it resolved with (ikigai-core's VERB_NOTE, written since 0.5.11). Domain log:Entry, not log:Access, since 0.16.0: both write the column, and a narrower domain would type every traced resolution a door request." .
 
 log:outcome a rdf:Property ;
     log:keyName "outcome" ;
@@ -531,7 +531,7 @@ log:swappedSpace a rdf:Property ;
     rdfs:domain log:Swap ;
     rdfs:range rdfs:Resource ;
     rdfs:label "swappedSpace" ;
-    rdfs:comment "The space a log:Swap replaced the arrangement of: the subject column, the space's fixed name as an IRI (urn:iki:space:swappable:{name}). NOT a sub-property of prov:used: a swap does not use the space, it changes it." .
+    rdfs:comment "The space a log:Swap replaced the arrangement of: the subject column, the space's fixed name as an IRI: urn:iki:space:swappable:{name} for a Swappable, urn:iki:space:dynamic:{name} for a DynamicSpace. NOT a sub-property of prov:used: a swap does not use the space, it changes it." .
 
 log:swapCount a rdf:Property ;
     log:keyName "swaps" ;
