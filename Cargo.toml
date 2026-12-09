@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-log"
-version = "0.15.1"
+version = "0.15.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The line grammar and RDF vocabulary of the ikigai log: greppable one-line entries (`<ISO-8601 Z> <class CURIE> <subject IRI> key=value…`) that transrept mechanically into PROV-O-aligned Turtle. The key→property→range mapping and the per-class verbosity threshold are declared in the vocabulary graph, not in code, so a module extends both with `rdfs:subClassOf` and needs no change here."
@@ -16,8 +16,8 @@ categories = ["development-tools::debugging", "web-programming"]
 rust-version = "1.89"
 
 [dependencies]
-# Core 0.5 cascade: 0.5.7 enables clean reuse by default.
-ikigai-core = "0.5.7"
+# Core 0.5.11: the swappable space and its swap observer (`Kernel::set_swap_observer`).
+ikigai-core = "0.5.11"
 
 # The read endpoints are `Endpoint` impls rather than `FnEndpoint` closures —
 # they carry a vocabulary and a handle — and `Endpoint::invoke` is `async_trait`.
@@ -92,3 +92,9 @@ ikigai-conformance = "0.16.0"
 # the real `EvaluationBudget`; default features only (in memory, no RocksDB), and
 # oxigraph is already in the test graph through ikigai-sparql. Dev-only.
 ikigai-store = "0.7.1"
+
+# The published 0.15.1, under another name, so one test can hand a segment this branch
+# wrote (with `log:Swap` lines) to the previous release's own parser and verifier, and
+# the other way round: what the previous release wrote must still verify and lift here.
+# Dev-only, and a registry version: never a path or a git dependency.
+ikigai-log-prev = { package = "ikigai-log", version = "=0.15.1" }

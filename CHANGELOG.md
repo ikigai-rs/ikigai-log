@@ -7,6 +7,27 @@ with the first release that changes a public name.
 
 ### Added
 
+- A `log:Swap` entry for each swap the kernel reports (ledger #4841): `LogTracer::swap_observer`
+  returns the observer to pass to `Kernel::set_swap_observer`, and `swap_entry` builds the
+  entry. The line is `… log:Swap <space> swaps=N swapped-at=ms declaration=b3:…`; order a
+  space's swaps by `swaps=`, never by time. Always-land. A swap that cannot be written is
+  counted in `log:Dropped`. Vocabulary: `log:Swap`, `log:swappedSpace`, `log:swapCount`
+  (`swaps=`), `log:swappedAtMs` (`swapped-at=`), `log:declarationDigest` (`declaration=`). The
+  published `/ns/log` needs a deploy at release.
+- Requires `ikigai-core` 0.5.11 (was 0.5.7). The crate and `owl:versionInfo` are 0.15.2.
+
+### Changed
+
+- `log:verb` has domain `log:Entry`, not `log:Access`: ikigai-core 0.5.11 writes a `verb=`
+  column on the kernel's own entries, and the narrower domain would have typed each of them a
+  door request. No line changes shape.
+
+**Upgrade:** raise `ikigai-core` to 0.5.11 and, to record swaps, call
+`kernel.set_swap_observer(tracer.swap_observer())` once. Additive: no existing line changes
+shape. A reader on 0.15.1 meeting a `log:Swap` line verifies the segment and lifts the line
+as a generic entry typed `log:Swap`, with its columns as undeclared keys; it neither skips nor
+refuses it.
+
 - Retention for closed segments (ledger #4812): a `[retention]` table in `log.toml`
   (`max_segments`, `max_age_millis`, `max_bytes`, `archive`), `RetentionPolicy`,
   `LogConfig::with_retention` and `LogHandle::retention_error`. A retired segment is moved to

@@ -45,7 +45,7 @@
 <https://ikigai-rs.dev/ns/log> a owl:Ontology ;
     rdfs:label "ikigai-log vocabulary" ;
     rdfs:comment "The log's own terms: entry classes under log:Entry (a prov:Activity), the level ladder, and the key bindings that make the line format's key= columns into RDF. Also the transreptor's term table and the level dial's threshold table, embedded in the ikigai-log crate." ;
-    owl:versionInfo "0.15.1" .
+    owl:versionInfo "0.15.2" .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # The spine
@@ -375,10 +375,10 @@ log:door a rdf:Property ;
 
 log:verb a rdf:Property ;
     log:keyName "verb" ;
-    rdfs:domain log:Access ;
+    rdfs:domain log:Entry ;
     rdfs:range xsd:string ;
     rdfs:label "verb" ;
-    rdfs:comment "The verb the request was made with, as the door received it (an HTTP method, an ikigai verb)." .
+    rdfs:comment "The verb the request was made with: on a log:Access as the door received it (an HTTP method, an ikigai verb), and on the kernel's own entries the ikigai verb it resolved with (ikigai-core's VERB_NOTE, written since 0.5.11). Domain log:Entry, not log:Access, since 0.15.2: both write the column, and a narrower domain would type every traced resolution a door request." .
 
 log:outcome a rdf:Property ;
     log:keyName "outcome" ;
@@ -510,6 +510,49 @@ log:cutColumn a rdf:Property ;
     rdfs:range xsd:string ;
     rdfs:label "cutColumn" ;
     rdfs:comment "Which of this line's text columns were cut, by key, comma-separated (`args-text`, `result-text`). Absent when nothing was cut. The digest columns always cover the whole text." .
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Swaps — a space's arrangement replaced, one line per swap the kernel reports
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Written by the observer LogTracer::swap_observer returns, which a host installs
+# with Kernel::set_swap_observer (ikigai-core 0.5.11). What arrangement was in
+# force when a request ran is answered by the swaps that came before it, in order
+# of log:swapCount, never of the entry's time.
+
+log:Swap a rdfs:Class ;
+    rdfs:subClassOf log:Entry ;
+    log:minLevel log:always ;
+    log:subjectPredicate log:swappedSpace ;
+    rdfs:label "Swap" ;
+    rdfs:comment "One swap of a swappable space, as the kernel reported it after the swap took effect: which space (the subject column, log:swappedSpace), how many swaps it has had (log:swapCount), when the space's own clock or the kernel's read it (log:swappedAtMs), and, for a bind of a declaration, the declaration's digest (log:declarationDigest). The entry's own time is the log's clock at write time, so it can lag the swap, and swaps reported concurrently can be written out of order: order a space's swaps by log:swapCount, never by time. A refused swap changed nothing and writes nothing. Always-land, as log:ConfigChange is: a swap changes what every later request resolves against, and a log that dropped it at a low level would leave the arrangement in force unanswerable." .
+
+log:swappedSpace a rdf:Property ;
+    rdfs:domain log:Swap ;
+    rdfs:range rdfs:Resource ;
+    rdfs:label "swappedSpace" ;
+    rdfs:comment "The space a log:Swap replaced the arrangement of: the subject column, the space's fixed name as an IRI (urn:iki:space:swappable:{name}). NOT a sub-property of prov:used: a swap does not use the space, it changes it." .
+
+log:swapCount a rdf:Property ;
+    log:keyName "swaps" ;
+    rdfs:domain log:Swap ;
+    rdfs:range xsd:integer ;
+    rdfs:label "swapCount" ;
+    rdfs:comment "How many swaps the space had had since it was constructed, this one included, so the first swap is 1. The order of a space's swaps: reports of concurrent swaps can reach the log out of order, and the count says which came first. A gap between two written counts names a swap the log never received, which the writer's log:Dropped markers account for." .
+
+log:swappedAtMs a rdf:Property ;
+    log:keyName "swapped-at" ;
+    rdfs:domain log:Swap ;
+    rdfs:range xsd:integer ;
+    rdfs:label "swappedAtMs" ;
+    rdfs:comment "When the swap took effect, in milliseconds since the epoch, as the space's own clock read it, else the kernel's. Absent when neither had a clock. Data about the swap, not its place in any order: use log:swapCount for that. It can differ from the entry's prov:startedAtTime, which is the log's clock at write time." .
+
+log:declarationDigest a rdf:Property ;
+    log:keyName "declaration" ;
+    rdfs:domain log:Swap ;
+    rdfs:range xsd:string ;
+    rdfs:label "declarationDigest" ;
+    rdfs:comment "The content address of the space declaration a DynamicSpace bound, as ikigai-core writes it: `b3:` then 64 lowercase hex digits (BLAKE3, not the SHA-256 of log:argumentsDigest, which is why this is its own term). Absent on a swap a host built in Rust, which has no declaration. Two swaps with one digest bound the same declaration." .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # The unstructured escape hatch — permitted, honest, and MEASURABLE

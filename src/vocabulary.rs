@@ -150,6 +150,9 @@ pub const ACCESS_CLASS: &str = "https://ikigai-rs.dev/ns/log#Access";
 /// [`crate::ToolCallLog`]: the tool as its subject, and the session, the
 /// outcome, the duration and the arguments' digest as columns. At `info`.
 pub const TOOL_CALL_CLASS: &str = "https://ikigai-rs.dev/ns/log#ToolCall";
+/// `log:Swap` — one swap of a swappable space, written by the observer
+/// [`crate::LogTracer::swap_observer`] returns. Always-land.
+pub const SWAP_CLASS: &str = "https://ikigai-rs.dev/ns/log#Swap";
 /// `log:session` — the session a line belongs to, as the session's IRI.
 /// Declared on `log:Entry`, so any line may carry it.
 pub const SESSION_PROPERTY: &str = "https://ikigai-rs.dev/ns/log#session";

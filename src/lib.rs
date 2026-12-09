@@ -222,8 +222,8 @@ pub use tool_call::{
     TOOL_NS,
 };
 pub use tracer::{
-    class_for, entry_for, entry_for_principal, principal_of, LogTracer, Principal, PrincipalError,
-    ANONYMOUS_PRINCIPAL, DROP_REASONS, MAX_PRINCIPAL_LEN, NOT_RESOLVED_NOTES,
+    class_for, entry_for, entry_for_principal, principal_of, swap_entry, LogTracer, Principal,
+    PrincipalError, ANONYMOUS_PRINCIPAL, DROP_REASONS, MAX_PRINCIPAL_LEN, NOT_RESOLVED_NOTES,
 };
 pub use vocabulary::{
     ClassDef, KeyDef, VocabError, Vocabulary, ACCESS_CLASS, CACHE_HIT_CLASS,
@@ -232,7 +232,7 @@ pub use vocabulary::{
     FAILED_KEY, LEVEL_CHANGE_CLASS, LEVEL_CHANGE_REJECTED_CLASS, LOG_KEY_NS, LOG_NS, MESSAGE_CLASS,
     NOT_RESOLVED_CLASS, ON_BEHALF_OF_PROPERTY, PRINCIPAL_KEY, PROCESS_START_CLASS,
     PROCESS_STOP_CLASS, PROV_NS, RESOLUTION_CLASS, ROTATION_CLASS, SESSION_KEY, SESSION_PROPERTY,
-    TOOL_CALL_CLASS, VOCABULARY_TTL, WARNING_CLASS,
+    SWAP_CLASS, TOOL_CALL_CLASS, VOCABULARY_TTL, WARNING_CLASS,
 };
 pub use writer::{Closed, ClosureSink, LineSink, WriteError, Writer, WriterOptions};
 #[cfg(not(target_family = "wasm"))]
