@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-log/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-log/security/advisories/new) |
-| Last reviewed | 2026-11-12 |
+| Last reviewed | 2026-12-09 |
 
 ## What it emits that people read
 
@@ -31,6 +31,14 @@ This is a library a host uses to write and read its log. People read its files w
   long opaque strings (see Known limitations). Opted-in `args-text=` and `result-text=`
   are quoted and escaped like every free-text value, and a cut is named in words in a
   `cut=` column as well as ended with `…`.
+- **Swap lines** (`src/tracer.rs`): one `log:Swap` entry per swap the kernel reports,
+  `… log:Swap <space IRI> swaps=… swapped-at=… declaration=…`, for example
+  `2026-12-09T20:31:07.412Z log:Swap urn:iki:space:dynamic:roots seq=2 swaps=1 swapped-at=1796848267410 declaration=b3:8b5f…`.
+  The subject is the space's name, which core restricts to lowercase letters, digits,
+  hyphens and colons; the other columns are integers and a `b3:` and hex digest. No free text, so
+  nothing is escaped or cut, and the count says the order, which a reader does not have to
+  infer from the time. Tested in `tests/swap.rs`: the line is one parsed entry with those
+  keys, and the segment verifies.
 - **The verify report** from `urn:log:verify` (`ChainReport::render` in `src/chain.rs`,
   `text/plain`): one `segment <iri> OK|BROKEN entries=… seals=… level=… prev=… signed=… head=…`
   line per segment, each finding indented under it and prefixed `BROKEN` or `noted`, and a last

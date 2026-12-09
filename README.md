@@ -108,7 +108,7 @@ anyone**, so `urn:log:write` refuses, with `InvalidArgument`:
   endpoint's own `log:CapabilityDenied` (only a detached or shimmed call reaches
   that gate; under a kernel the floor refuses first and the tracer attributes it);
 * every **always-land class** — `log:ProcessStart`/`Stop`, `log:Rotation`,
-  `log:LevelChange`/`ConfigChange`, `log:Seal`, `log:ChainBroken`,
+  `log:LevelChange`/`ConfigChange`, `log:Swap`, `log:Seal`, `log:ChainBroken`,
   `log:Dropped`, `log:CapabilityDenied` (and its `log:EndpointDenied`), and a
   module's subclass of any of them.
   Those are the markers verify and the cache believe: a forged stop is what makes
@@ -867,6 +867,38 @@ calls.record(&ToolCall::new(started, session, "Bash", arguments_json, ToolOutcom
   how far back it reads; the limit removes nothing from a segment. Seals are left
   out of a trail: it states, and `urn:log:verify` verifies.
 * `log:ToolCall` sits at `info`, like `log:Access`.
+
+### One swap line: which arrangement was in force
+
+ikigai-core 0.5.11 has a swappable space (`Swappable`; `DynamicSpace` is built on it)
+and reports each swap to one observer, `Kernel::set_swap_observer`. A host wires the log
+to it once, and every swap lands as one `log:Swap`:
+
+```rust
+kernel.set_swap_observer(tracer.swap_observer()); // tracer: a LogTracer over the handle
+```
+
+```
+2026-12-09T20:31:07.412Z log:Swap urn:iki:space:dynamic:roots seq=2 swaps=1 swapped-at=1796848267410 declaration=b3:8b5f42020940118a0c2f83c54d17c9ccc3dfd56ddd29339c92412b2d4fe9a0ae
+```
+
+| column | property | holds |
+|---|---|---|
+| the subject | `log:swappedSpace` | the space's name, `urn:iki:space:swappable:{name}` or `urn:iki:space:dynamic:{name}` |
+| `swaps=` | `log:swapCount` | how many swaps the space has had, this one included; the first is 1 |
+| `swapped-at=` | `log:swappedAtMs` | milliseconds since the epoch, from the space's clock, else the kernel's; absent with neither |
+| `declaration=` | `log:declarationDigest` | `b3:` and the hex digest of the declaration a `DynamicSpace` bound; absent on a swap built in Rust |
+
+* **Order by `swaps=`, never by time.** The line's own time is the log's clock when it
+  is written, and the kernel may report concurrent swaps out of order; a gap in a
+  space's counts is a swap the log never received.
+* **A refused swap writes nothing**, because the kernel does not report it.
+* **The observer does not queue.** It writes through the handle on the swapping thread,
+  as the tracer does for a resolution, so it can wait for the handle's lock and the
+  sink. A swap it cannot write (a failed write, an unwritable line, a panic) is added
+  to the tracer's drop ledger and lands as a `log:Dropped` marker; nothing is lost
+  silently. With no segment open, nothing is written, as for any entry.
+* `log:Swap` is always-land, like `log:ConfigChange`: no level excludes it.
 
 ## One dial, and a floor it cannot reach
 

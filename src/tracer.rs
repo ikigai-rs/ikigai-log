@@ -212,15 +212,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ikigai_core::{
-    Capability, Clock, TraceEvent, Tracer, ALIAS_MISS_NOTE, DENIED_NOTE, DEPTH_NOTE, FAILED_NOTE,
-    LIMITED_NOTE, PRINCIPAL_SCOPE_PREFIX, SCOPE_MISS_NOTE, SEALED_NOTE,
+    Capability, Clock, SwapEvent, SwapObserver, TraceEvent, Tracer, ALIAS_MISS_NOTE, DENIED_NOTE,
+    DEPTH_NOTE, FAILED_NOTE, LIMITED_NOTE, PRINCIPAL_SCOPE_PREFIX, SCOPE_MISS_NOTE, SEALED_NOTE,
 };
 
 use crate::endpoints::LogHandle;
 use crate::line::{shown, Entry, Timestamp};
 use crate::vocabulary::{
     CACHE_HIT_CLASS, CAPABILITY_DENIED_CLASS, DEPTH_EXCEEDED_CLASS, DROPPED_CLASS,
-    ENDPOINT_DENIED_CLASS, NOT_RESOLVED_CLASS, PRINCIPAL_KEY, RESOLUTION_CLASS,
+    ENDPOINT_DENIED_CLASS, NOT_RESOLVED_CLASS, PRINCIPAL_KEY, RESOLUTION_CLASS, SWAP_CLASS,
 };
 
 /// The [`TraceEvent::notes`] keys that mark an event core recorded for a request
@@ -673,6 +673,55 @@ impl LogTracer {
             .any(|count| count.load(Ordering::Relaxed) != 0)
     }
 
+    /// The observer to hand to
+    /// [`Kernel::set_swap_observer`](ikigai_core::Kernel::set_swap_observer): it
+    /// writes one `log:Swap` per swap the kernel reports, through this tracer's
+    /// handle, stamped from this tracer's clock when it runs.
+    ///
+    /// ```text
+    /// 2026-12-09T20:31:07.412Z log:Swap urn:iki:space:swappable:roots seq=12 swaps=3 swapped-at=1796848267410 declaration=b3:9f86…
+    /// ```
+    ///
+    /// * **Order by `swaps=`, never by time.** The kernel may report concurrent
+    ///   swaps out of order, and the entry's time is the log's clock at write
+    ///   time. `swapped-at=` (the space's own clock, else the kernel's) is data
+    ///   about the swap and is written only when the kernel had one.
+    /// * **It cannot fail upward, and it does not queue.** The kernel calls the
+    ///   observer outside every lock, but the observer is on the swapping
+    ///   thread, and this crate has no queue: a write is one append through the
+    ///   handle, as the tracer's own is. It can wait for the handle's lock and
+    ///   for the sink, exactly as a resolution's entry can. What it cannot
+    ///   write is **counted, not lost**: a failed write, an unwritable line or
+    ///   a panic adds to this tracer's drop ledger (the same one `record`
+    ///   uses, shared with every tracer derived from it), and lands as a
+    ///   `log:Dropped` marker with the next entry or [`flush_drops`](Self::flush_drops).
+    ///   A swap seen while no segment is open writes nothing, as for any entry.
+    /// * `log:Swap` is always-land, so no level excludes it.
+    pub fn swap_observer(&self) -> Arc<SwapObserver> {
+        let tracer = self.derive(None);
+        Arc::new(move |event: SwapEvent| tracer.record_swap(&event))
+    }
+
+    fn record_swap(&self, event: &SwapEvent) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let now = Timestamp::from_millis(self.clock.now().as_millis());
+            if self.any_pending() {
+                self.flush_drops(now);
+            }
+            if !self.handle.emits(SWAP_CLASS) {
+                return;
+            }
+            match self.handle.write(swap_entry(event, now)) {
+                Ok(_) => {}
+                Err(crate::WriteError::Render(_)) => self.drop_one(DROP_UNWRITABLE),
+                Err(_) => self.drop_one(DROP_WRITE_FAILED),
+            }
+        }));
+        if outcome.is_err() {
+            self.drop_one(DROP_PANICKED);
+        }
+    }
+
     /// The body of [`Tracer::record`], minus the guards around it.
     fn record_inner(&self, event: TraceEvent) {
         let now = Timestamp::from_millis(self.clock.now().as_millis());
@@ -720,6 +769,22 @@ impl Tracer for LogTracer {
             self.drop_one(DROP_PANICKED);
         }
     }
+}
+
+/// The `log:Swap` entry for a swap the kernel reported, stamped `now`: the
+/// space as the subject, then `swaps=`, `swapped-at=` when the kernel had a
+/// clock, and `declaration=` when a declaration was bound.
+pub fn swap_entry(event: &SwapEvent, now: Timestamp) -> Entry {
+    let status = &event.status;
+    let mut entry =
+        Entry::new(now, SWAP_CLASS, status.space.as_str()).with("swaps", status.swaps.to_string());
+    if let Some(at) = status.swapped_at {
+        entry = entry.with("swapped-at", at.as_millis().to_string());
+    }
+    if let Some(digest) = &event.declaration_digest {
+        entry = entry.with("declaration", digest.to_string());
+    }
+    entry
 }
 
 /// The principal the capability `event` ran under names, if it names one.
