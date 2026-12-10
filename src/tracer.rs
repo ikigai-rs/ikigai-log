@@ -25,6 +25,7 @@
 //! | `notes[DEPTH_NOTE]` | **the CLASS**: `log:DepthExceeded`, plus `depth=` → `log:depth` |
 //! | `notes[LIMITED_NOTE \| ALIAS_MISS_NOTE \| SCOPE_MISS_NOTE \| SEALED_NOTE]` | **the CLASS**: `log:NotResolved` (it never ran, so it used nothing), plus the note's own column |
 //! | every other core note | its own column, spelled as core spells the key: `alias=`, `scope=`, `uncached=`, … (see `vocabulary.ttl`) |
+//! | an endpoint's own note, under a key neither core nor the vocabulary names | its own column, the value as a `sha256:` digest, never the text (see [`persisted_note`]) |
 //! | the `capability`'s one `urn:cap:principal:<iri>` | `principal=` → `log:onBehalfOf` |
 //!
 //! `principal=` is the one column read OUT of another: a door that authenticated
@@ -212,14 +213,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ikigai_core::{
-    Capability, Clock, SwapEvent, SwapObserver, TraceEvent, Tracer, ALIAS_MISS_NOTE, DENIED_NOTE,
-    DEPTH_NOTE, FAILED_NOTE, LIMITED_NOTE, PRINCIPAL_SCOPE_PREFIX, SCOPE_MISS_NOTE, SEALED_NOTE,
+    Capability, Clock, SwapEvent, SwapObserver, TraceEvent, Tracer, ALIAS_MISS_NOTE, ALIAS_NOTE,
+    ANSWERED_NOTE, COLLECTED_NOTE, DEFAULTED_NOTE, DENIED_NOTE, DEPENDS_ON_MORE_NOTE,
+    DEPENDS_ON_NOTE, DEPTH_NOTE, FAILED_NOTE, FAILURE_CACHED_NOTE, GRANTED_FOR_NOTE, GRANTED_NOTE,
+    LEAF_NOTE, LEVEL_NOTE, LIMITED_NOTE, PRINCIPAL_SCOPE_PREFIX, REVALIDATED_NOTE,
+    SCOPE_CLOCK_NOTE, SCOPE_MISS_NOTE, SCOPE_NOTE, SEALED_NOTE, UNCACHED_NOTE,
+    UNDECLARED_FAILURE_NOTE, VERB_NOTE,
 };
+use sha2::{Digest, Sha256};
 
 use crate::endpoints::LogHandle;
 use crate::line::{shown, Entry, Timestamp};
 use crate::vocabulary::{
-    CACHE_HIT_CLASS, CAPABILITY_DENIED_CLASS, DEPTH_EXCEEDED_CLASS, DROPPED_CLASS,
+    Vocabulary, CACHE_HIT_CLASS, CAPABILITY_DENIED_CLASS, DEPTH_EXCEEDED_CLASS, DROPPED_CLASS,
     ENDPOINT_DENIED_CLASS, NOT_RESOLVED_CLASS, PRINCIPAL_KEY, RESOLUTION_CLASS, SWAP_CLASS,
 };
 
@@ -235,6 +241,97 @@ use crate::vocabulary::{
 /// included.
 pub const NOT_RESOLVED_NOTES: [&str; 4] =
     [LIMITED_NOTE, ALIAS_MISS_NOTE, SCOPE_MISS_NOTE, SEALED_NOTE];
+
+/// Every [`TraceEvent::notes`] key core itself writes (ikigai-core 0.5.11),
+/// pinned against the constants the resolved core exports by
+/// `tests/note_exposure.rs` (`core_notes_matches_the_note_constants_core_exports`). A
+/// note under one of these keys, or under a key the segment's vocabulary
+/// declares, is written verbatim; any other note is an endpoint's own and is
+/// written as a digest. See [`persisted_note`].
+pub const CORE_NOTES: [&str; 24] = [
+    VERB_NOTE,
+    DEPENDS_ON_NOTE,
+    DEPENDS_ON_MORE_NOTE,
+    DENIED_NOTE,
+    DEPTH_NOTE,
+    FAILED_NOTE,
+    UNDECLARED_FAILURE_NOTE,
+    FAILURE_CACHED_NOTE,
+    ALIAS_NOTE,
+    ALIAS_MISS_NOTE,
+    SCOPE_NOTE,
+    SCOPE_MISS_NOTE,
+    LIMITED_NOTE,
+    ANSWERED_NOTE,
+    SEALED_NOTE,
+    GRANTED_NOTE,
+    GRANTED_FOR_NOTE,
+    LEVEL_NOTE,
+    UNCACHED_NOTE,
+    LEAF_NOTE,
+    REVALIDATED_NOTE,
+    DEFAULTED_NOTE,
+    COLLECTED_NOTE,
+    SCOPE_CLOCK_NOTE,
+];
+
+/// The value [`LogTracer`] writes for the note `key = value` (ledger #4852).
+///
+/// An endpoint's [`trace_note`](ikigai_core::Invocation::trace_note) value is
+/// free text the endpoint chooses, and it can carry request data: an argument,
+/// a path, a user's input. A segment outlives the request and is read by anyone
+/// who can read the log, so that text is not written. The value goes to disk
+/// verbatim only when its KEY is one whose meaning is fixed elsewhere:
+///
+/// * one of core's own notes ([`CORE_NOTES`]), which the kernel writes; or
+/// * a key the open segment's vocabulary declares with `log:keyName`. A host
+///   that wants an endpoint's note on disk as text (an LLM facade's `model=`,
+///   say) declares the key with [`Vocabulary::extend`] and so states that its
+///   values are fit to keep. An operator does the same without code with
+///   `[notes] keep = ["model"]` in `log.toml`: each kept key is declared in the
+///   vocabulary the next segment opens with ([`Vocabulary::keeping_notes`]).
+///
+/// Any other note keeps its column, so the line still says the endpoint noted
+/// something and two equal notes still compare equal, but its value is
+/// `sha256:` and 64 lowercase hex digits over the text's UTF-8 bytes.
+///
+/// **A digest hides text, it does not keep a secret.** Anyone who can guess a
+/// short value (a known path, a yes/no) can hash the guess and compare. Keep
+/// secrets out of trace notes; this only stops the log from being a copy of
+/// what the endpoint wrote.
+///
+/// Also not covered: `trace_note` lets an endpoint write under a core key (all
+/// but `verb`, `depends-on` and `depends-on-more`), and such a note is written
+/// as text like the kernel's own.
+///
+/// ```
+/// use ikigai_log::{persisted_note, Vocabulary};
+///
+/// let vocabulary = Vocabulary::builtin();
+/// // Core's note and a declared column: verbatim.
+/// assert_eq!(persisted_note("uncached", "declared", vocabulary), "declared");
+/// assert_eq!(persisted_note("wait", "12", vocabulary), "12");
+/// // An endpoint's own note: digested.
+/// let kept = persisted_note("detail", "read /home/alice/notes.txt", vocabulary);
+/// assert!(kept.starts_with("sha256:") && !kept.contains("alice"));
+/// assert_eq!(kept.len(), "sha256:".len() + 64);
+/// ```
+pub fn persisted_note<'v>(
+    key: &str,
+    value: &'v str,
+    vocabulary: &Vocabulary,
+) -> std::borrow::Cow<'v, str> {
+    if CORE_NOTES.contains(&key) || vocabulary.key(key).is_some() {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity("sha256:".len() + 64);
+    out.push_str("sha256:");
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    std::borrow::Cow::Owned(out)
+}
 
 /// The `reason=` token on each `log:Dropped` entry, one per way this tracer can
 /// lose a fact. Fixed tokens, not composed prose: the entries the kernel writes
@@ -737,6 +834,19 @@ impl LogTracer {
         // controls.
         if !self.handle.emits(class) {
             return;
+        }
+        // An endpoint's free-text note goes to disk as a digest: see
+        // `persisted_note`. The segment's own vocabulary, so a key the host
+        // declared is kept as text.
+        let mut event = event;
+        let vocabulary = self
+            .handle
+            .open_vocabulary()
+            .unwrap_or_else(Vocabulary::shared_builtin);
+        for (key, value) in &mut event.notes {
+            if let std::borrow::Cow::Owned(digest) = persisted_note(key, value, &vocabulary) {
+                *value = digest;
+            }
         }
         match self.handle.write(entry_for_principal(
             &event,

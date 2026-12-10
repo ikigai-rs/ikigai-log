@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-log"
-version = "0.16.0"
+version = "0.16.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The line grammar and RDF vocabulary of the ikigai log: greppable one-line entries (`<ISO-8601 Z> <class CURIE> <subject IRI> key=value…`) that transrept mechanically into PROV-O-aligned Turtle. The key→property→range mapping and the per-class verbosity threshold are declared in the vocabulary graph, not in code, so a module extends both with `rdfs:subClassOf` and needs no change here."
@@ -102,3 +102,12 @@ ikigai-store = "0.7.1"
 # the other way round: what the previous release wrote must still verify and lift here.
 # Dev-only, and a registry version: never a path or a git dependency.
 ikigai-log-prev = { package = "ikigai-log", version = "=0.15.1" }
+
+# The published 0.16.0, the release an operator downgrades to: one test hands it a
+# `log.toml` with this release's `[notes]` table and records what it does (ledger #4852).
+# Dev-only, and a registry version: never a path or a git dependency.
+ikigai-log-released = { package = "ikigai-log", version = "=0.16.0" }
+
+# Reads `cargo metadata` in the drift test that pins `CORE_NOTES` against the `*_NOTE`
+# constants the resolved ikigai-core exports (ledger #4852). Dev-only.
+serde_json = "1"

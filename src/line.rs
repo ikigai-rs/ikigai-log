@@ -320,7 +320,7 @@ pub fn is_iri(s: &str) -> bool {
 }
 
 /// Whether `k` is usable as a `key=` column: `[A-Za-z][A-Za-z0-9_.-]*`.
-fn is_key(k: &str) -> bool {
+pub(crate) fn is_key(k: &str) -> bool {
     let mut chars = k.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() => {}

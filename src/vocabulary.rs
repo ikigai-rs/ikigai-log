@@ -74,6 +74,9 @@ const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDFS_CLASS: &str = "http://www.w3.org/2000/01/rdf-schema#Class";
 const RDFS_SUBCLASS_OF: &str = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 const RDFS_RANGE: &str = "http://www.w3.org/2000/01/rdf-schema#range";
+const RDFS_DOMAIN: &str = "http://www.w3.org/2000/01/rdf-schema#domain";
+const RDFS_SUBPROPERTY_OF: &str = "http://www.w3.org/2000/01/rdf-schema#subPropertyOf";
+const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property";
 const LOG_KEY_NAME: &str = "https://ikigai-rs.dev/ns/log#keyName";
 const LOG_MIN_LEVEL: &str = "https://ikigai-rs.dev/ns/log#minLevel";
 const LOG_RANK: &str = "https://ikigai-rs.dev/ns/log#rank";
@@ -362,6 +365,42 @@ impl Vocabulary {
     /// `log:undeclaredKey`, so drift is measurable rather than silent.
     pub fn key(&self, name: &str) -> Option<&KeyDef> {
         self.keys.get(name)
+    }
+
+    /// This vocabulary with each of `keys` declared as a kept note: what a
+    /// segment is opened with when `log.toml` says `[notes] keep = [...]`
+    /// (ledger #4852).
+    ///
+    /// A key this vocabulary already declares is left as it is: it is kept as
+    /// text already, and its property stays the one its declaration names. Each
+    /// other key gets `log:keptNote-<key>`, a sub-property of `log:keptNote`,
+    /// with `log:keyName "<key>"`, so [`crate::persisted_note`] writes its
+    /// values as text and a reader of the lifted graph sees why. `None` when
+    /// nothing needs declaring. A key that is not a `key=` column (see
+    /// [`crate::config::Patch::validate`]) is skipped.
+    pub fn keeping_notes<'k>(&self, keys: impl IntoIterator<Item = &'k str>) -> Option<Vocabulary> {
+        let mut ttl = String::new();
+        for key in keys {
+            if self.key(key).is_some() || !crate::line::is_key(key) {
+                continue;
+            }
+            // The key grammar ([A-Za-z][A-Za-z0-9_.-]*) is safe in an IRI and
+            // in a Turtle string, so nothing here needs escaping.
+            ttl.push_str(&format!(
+                "<{LOG_NS}keptNote-{key}> <{RDF_TYPE}> <{RDF_PROPERTY}> ;\n    \
+                 <{RDFS_SUBPROPERTY_OF}> <{LOG_NS}keptNote> ;\n    \
+                 <{LOG_KEY_NAME}> \"{key}\" ;\n    \
+                 <{RDFS_DOMAIN}> <{LOG_NS}Entry> .\n"
+            ));
+        }
+        if ttl.is_empty() {
+            return None;
+        }
+        let mut extended = self.clone();
+        extended
+            .extend(&ttl)
+            .expect("a declaration built from the key grammar parses");
+        Some(extended)
     }
 
     /// A level's rank, or `None` for a level this graph does not know. Resolve

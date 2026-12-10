@@ -588,6 +588,28 @@ later.
 
 The mapping is nearly one-to-one, and two pieces of it are load-bearing:
 
+* **An endpoint's own note is kept as a digest, not as text.** An endpoint's
+  `Invocation::trace_note` value is free text and can carry request data (a
+  path, an argument, a user's input), and a segment outlives the request. A
+  note is written `key=sha256:<64 hex>` unless its key is core's, one the
+  segment's vocabulary declares (`Vocabulary::extend`), or one the operator
+  keeps in `log.toml`:
+
+  ```toml
+  [notes]
+  keep = ["model", "provider", "cost"]
+  ```
+
+  ⚠ **A kept key's text reaches disk**, and anyone who can read the log reads
+  it. Keep a key only when no request can put data in its value that should not
+  outlive the request. Each entry must be a `key=` column name (a letter, then
+  letters, digits, `_`, `.` or `-`); anything else is refused naming
+  `notes.keep`. The list is one value (the highest layer that states it
+  decides, and `keep = []` keeps nothing), and it takes effect at the next
+  segment, which declares each kept key as `log:keptNote-<key>`, a
+  sub-property of `log:keptNote`, so the lifted graph says the text was kept
+  by policy. A digest of a short value can be confirmed by hashing a guess, so
+  keep secrets out of notes either way. See `persisted_note`.
 * **A cache hit is a CLASS, not a column.** `log:CacheHit` is
   `rdfs:subClassOf log:Resolution` at `log:minLevel log:trace`, because a class is
   what the dial can exclude and a boolean could not be.
@@ -960,7 +982,7 @@ say it:
 
 | key | takes effect at |
 |---|---|
-| `level`, `[seal]`, `[rotation]`, `[retention]` | the next segment — a rotation or a process start |
+| `level`, `[seal]`, `[rotation]`, `[retention]`, `[notes]` | the next segment — a rotation or a process start |
 | `destination`, `directory`, `instance` | the next process start |
 
 A rotation stays where its writer is: same directory, same instance name, same
@@ -1087,6 +1109,10 @@ retention; state the `head=` instead.
 denies unknown fields (the error names the table). Remove `[retention]` before downgrading. A
 downgraded release ignores the record file and the archive. After a re-upgrade the record still
 matches unless you pruned by hand in between, which verify reports.
+
+⚠ Releases before 0.16.1 refuse a `log.toml` that has `[notes]` the same way: loading the
+config fails with an error naming the file and `notes`. Remove `[notes]` from `log.toml` and
+every `{app}.log.toml` before downgrading. Their segments verify and lift on the older release.
 
 ## Two invariants worth knowing before you extend it
 

@@ -177,6 +177,10 @@ pub fn write_layer(path: &Path, change: &Patch) -> Result<Patch, ConfigError> {
             retention,
         );
     }
+    // The keep-list is one value, so a write that states it replaces it whole.
+    if let Some(keep) = change.notes.as_ref().and_then(|n| n.keep.as_ref()) {
+        merged.notes.get_or_insert_with(Default::default).keep = Some(keep.clone());
+    }
     if let Some(parent) = path.parent() {
         // ambient: fs: the directory of the layer file urn:log:config writes, under the config home the host named; until ledger #2400
         #[allow(clippy::disallowed_methods)]

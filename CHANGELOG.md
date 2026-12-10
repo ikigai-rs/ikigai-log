@@ -3,6 +3,51 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased (0.16.1)
+
+### Changed
+
+- **An endpoint's free-text trace note is no longer written to disk as text** (ledger #4852).
+  `LogTracer` wrote every `Invocation::trace_note` value verbatim, so request data an endpoint
+  put in a note (a path, an argument, a user's input) landed in a segment that outlives the
+  request. A note is now written as `key=sha256:<64 hex>` unless its key is one of core's
+  (`CORE_NOTES`), a key the segment's vocabulary declares (`log:keyName`), or a key the
+  operator keeps with `[notes] keep`. Older segments that hold note text verify and lift
+  unchanged.
+
+### Added
+
+- `[notes] keep = ["model", "provider"]` in `log.toml` (ledger #4852): note keys written as
+  text instead of digests. Each entry must be a `key=` column name (`[A-Za-z][A-Za-z0-9_.-]*`);
+  a malformed entry, a `keep` that is not a list of strings, and an unknown key in `[notes]` are
+  refused in a sentence naming `notes.keep`. The list is one value: the highest layer that
+  states it decides, and `keep = []` keeps nothing. It takes effect at the next segment.
+  `urn:log:config` takes `[notes]` in its body, records a change as `key=notes.keep`, and
+  states the list in both faces.
+- A kept key that the vocabulary does not already declare is declared in the segment's
+  vocabulary at open as `log:keptNote-<key>`, `rdfs:subPropertyOf log:keptNote`, so its text
+  lifts under a property that says it was kept by policy. New public names: `persisted_note`,
+  `CORE_NOTES`, `NotesPatch`, `LogConfig::kept_notes`, `LogConfig::with_kept_notes`,
+  `Patch::notes`, `Vocabulary::keeping_notes`. Vocabulary: `log:keptNote`, `log:keepsNote`;
+  `owl:versionInfo` is 0.16.1. The published `/ns/log` needs a deploy at release.
+
+### Upgrading
+
+- A tool that greps segments for an endpoint's note text finds `sha256:` digests in new
+  lines. Hash the text you look for, keep the key with `[notes] keep`, or declare it in the
+  vocabulary you open the segment with.
+- `LogConfig` and `Patch` gained a public field each (`kept_notes`, `notes`) and are not
+  `#[non_exhaustive]`, so code that builds either with a full struct literal (no
+  `..Default::default()`) stops compiling; add the field, or `..Default::default()`.
+
+### Downgrading
+
+- Releases before 0.16.1 (0.16.0 and 0.15.1 are tested) refuse a `log.toml` that has a
+  `[notes]` table, as they refuse any unknown table: loading the config fails with an error
+  naming the file and `notes`. Delete the `[notes]` table from `log.toml` and every
+  `{app}.log.toml` before you downgrade. Segments written by 0.16.1 verify and lift on those
+  releases: a digest is a plain value, and a kept key lifts as an undeclared key.
+
 ## Unreleased (0.16.0: breaking, see Upgrading)
 
 ### Added

@@ -47,6 +47,19 @@
 //! cadence that shifted inside sealed content would make "was this segment
 //! sealed on schedule?" unanswerable from the segment itself.
 //!
+//! ## Which endpoint notes stay text
+//!
+//! ```toml
+//! [notes]
+//! keep = ["model", "provider", "cost"]
+//! ```
+//!
+//! An endpoint's own trace note is written to disk as a `sha256:` digest
+//! unless its key is core's or the vocabulary's ([`crate::persisted_note`]).
+//! A key in `keep` is written as text: **its text reaches disk**. Each entry
+//! must be a `key=` column name, and the list takes effect at the next
+//! segment, which declares the kept keys in its vocabulary.
+//!
 //! Layered lowest-precedence-first over the host's own defaults:
 //! **host defaults → `log.toml` → `{app}.log.toml`**, merged **key-wise**, so a
 //! shared `level = "debug"` survives one application that overrides only its
@@ -75,6 +88,7 @@
 //! run against — can judge that, and it does, loudly, at
 //! [`crate::Writer::open`].
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -234,6 +248,12 @@ pub(crate) fn toml_string(value: &str) -> String {
     toml::Value::String(value.to_string()).to_string()
 }
 
+/// A list of strings as a TOML array.
+fn toml_list<'a>(values: impl IntoIterator<Item = &'a String>) -> String {
+    let items: Vec<String> = values.into_iter().map(|v| toml_string(v)).collect();
+    format!("[{}]", items.join(", "))
+}
+
 /// The `[seal]` table of one layer.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -266,6 +286,66 @@ pub struct RetentionPatch {
     pub max_bytes: Option<Bound>,
     /// Where a retired segment is moved.
     pub archive: Option<String>,
+}
+
+/// The `[notes]` table of one layer (ledger #4852).
+///
+/// ```toml
+/// [notes]
+/// keep = ["model", "provider", "cost"]
+/// ```
+///
+/// An endpoint's note under a key that neither core nor the vocabulary
+/// declares is written to disk as a `sha256:` digest. A key in `keep` is
+/// written as TEXT instead: the operator's statement that its values are fit
+/// to keep. That text reaches disk and is read by anyone who can read the log.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NotesPatch {
+    /// The note keys to write as text. Replaces the list a lower layer stated,
+    /// so `keep = []` keeps nothing.
+    #[serde(default, deserialize_with = "keep_list")]
+    pub keep: Option<Vec<String>>,
+}
+
+/// `keep` as a list of strings, refused in a sentence naming the key and the
+/// form to write when it is anything else: serde's own "expected a sequence"
+/// names neither.
+fn keep_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    let refuse = || {
+        serde::de::Error::custom(
+            "notes.keep: write a list of note keys in quotes, like keep = [\"model\", \"provider\"]",
+        )
+    };
+    let toml::Value::Array(items) = value else {
+        return Err(refuse());
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            toml::Value::String(key) => Ok(key),
+            _ => Err(refuse()),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The `expected` of a malformed `[notes] keep` entry: the `key=` grammar.
+const NOTE_KEY_EXPECTED: &str =
+    "a note key: a letter, then letters, digits, underscores, dots or hyphens (write the key as it appears before the equals sign on a log line)";
+
+/// Check one `[notes] keep` entry against the `key=` grammar the log writes.
+pub(crate) fn check_note_key(key: &str) -> Result<(), ConfigError> {
+    if crate::line::is_key(key) {
+        Ok(())
+    } else {
+        Err(ConfigError::BadValue {
+            key: "notes.keep",
+            value: key.to_string(),
+            expected: NOTE_KEY_EXPECTED.to_string(),
+        })
+    }
 }
 
 /// What went wrong reading or merging a config. Every variant names the key it
@@ -362,6 +442,10 @@ pub struct LogConfig {
     /// When a closed segment is retired, and where it goes. Read at each
     /// rotation and process start. See [`crate::retention`].
     pub retention: crate::retention::RetentionPolicy,
+    /// The endpoint note keys written to disk as text rather than as a digest:
+    /// `[notes] keep` (ledger #4852). Read at each segment open, which declares
+    /// them in that segment's vocabulary. See [`crate::persisted_note`].
+    pub kept_notes: BTreeSet<String>,
     /// The files that contributed, lowest precedence first — provenance, not
     /// configuration. Skipped in the TOML face so that face round-trips as a
     /// config file; present in the graph face, where it answers "why is the
@@ -388,6 +472,7 @@ impl Default for LogConfig {
             seals: SealPolicy::default(),
             rotation: RotationPolicy::default(),
             retention: crate::retention::RetentionPolicy::default(),
+            kept_notes: BTreeSet::new(),
             layers: Vec::new(),
         }
     }
@@ -517,6 +602,21 @@ impl LogConfig {
         self
     }
 
+    /// The note keys to write as text, not as a digest (builder). Each key is
+    /// checked against the `key=` grammar; see [`NotesPatch`].
+    pub fn with_kept_notes<K: AsRef<str>>(
+        mut self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<Self, ConfigError> {
+        let mut kept = BTreeSet::new();
+        for key in keys {
+            check_note_key(key.as_ref())?;
+            kept.insert(key.as_ref().to_string());
+        }
+        self.kept_notes = kept;
+        Ok(self)
+    }
+
     /// Fold one layer in, key-wise: a key the layer states wins, a key it stays
     /// silent about survives from below.
     ///
@@ -573,6 +673,16 @@ impl LogConfig {
         if let Some(retention) = &patch.retention {
             self.retention.apply(retention);
         }
+        // A list is one value: the layer that states `keep` decides it whole.
+        // Entries are shape-checked by `Patch::parse`; one that is not is
+        // skipped rather than kept, so text is never kept by mistake.
+        if let Some(keep) = patch.notes.as_ref().and_then(|n| n.keep.as_ref()) {
+            self.kept_notes = keep
+                .iter()
+                .filter(|k| crate::line::is_key(k))
+                .cloned()
+                .collect();
+        }
     }
 
     /// The bare instance name — the IRI with [`INSTANCE_NS`] stripped. What a
@@ -628,6 +738,8 @@ impl LogConfig {
             Bound::from_optional(self.rotation.max_age_millis).render()
         ));
         out.push_str(&self.retention.to_toml());
+        out.push_str("\n[notes]\n");
+        out.push_str(&format!("keep = {}\n", toml_list(&self.kept_notes)));
         out
     }
 
@@ -682,6 +794,13 @@ impl LogConfig {
         let retention = node(&format!("{subject}#retention"));
         if let Some(retention) = &retention {
             say(&config, "retentionPolicy", retention.clone().into());
+        }
+        for key in &self.kept_notes {
+            say(
+                &config,
+                "keepsNote",
+                Literal::new_simple_literal(key.clone()).into(),
+            );
         }
         for layer in &self.layers {
             say(
@@ -835,6 +954,8 @@ pub struct Patch {
     pub rotation: Option<RotationPatch>,
     /// The `[retention]` policy this layer states, key-wise within the table.
     pub retention: Option<RetentionPatch>,
+    /// The `[notes]` keep-list this layer states.
+    pub notes: Option<NotesPatch>,
 }
 
 impl Patch {
@@ -910,6 +1031,11 @@ impl Patch {
         if let Some(retention) = &self.retention {
             crate::retention::validate_patch(retention)?;
         }
+        if let Some(keep) = self.notes.as_ref().and_then(|n| n.keep.as_ref()) {
+            for key in keep {
+                check_note_key(key)?;
+            }
+        }
         Ok(())
     }
 
@@ -971,6 +1097,10 @@ impl Patch {
         if let Some(retention) = &self.retention {
             out.push_str(&crate::retention::patch_toml(retention));
         }
+        if let Some(keep) = self.notes.as_ref().and_then(|n| n.keep.as_ref()) {
+            out.push_str("\n[notes]\n");
+            out.push_str(&format!("keep = {}\n", toml_list(keep)));
+        }
         out
     }
 
@@ -994,5 +1124,6 @@ impl Patch {
                     && r.max_bytes.is_none()
                     && r.archive.is_none()
             })
+            && self.notes.as_ref().is_none_or(|n| n.keep.is_none())
     }
 }
