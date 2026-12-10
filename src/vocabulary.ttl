@@ -45,7 +45,7 @@
 <https://ikigai-rs.dev/ns/log> a owl:Ontology ;
     rdfs:label "ikigai-log vocabulary" ;
     rdfs:comment "The log's own terms: entry classes under log:Entry (a prov:Activity), the level ladder, and the key bindings that make the line format's key= columns into RDF. Also the transreptor's term table and the level dial's threshold table, embedded in the ikigai-log crate." ;
-    owl:versionInfo "0.16.0" .
+    owl:versionInfo "0.16.1" .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # The spine
@@ -257,7 +257,10 @@ log:waitMs a rdf:Property ;
 # writes its value as `sha256:` and 64 hex digits, never the text (ledger #4852;
 # `persisted_note` in src/tracer.rs). Declaring a key here, or in a host's
 # extension, states that its values are fit to keep, and they are kept as text.
-# A digest of a short, guessable value can be confirmed by hashing a guess.
+# So does an operator's `[notes] keep` list in log.toml: each kept key is
+# declared at segment open as log:keptNote-<key>, a sub-property of
+# log:keptNote, and its text reaches disk. A digest of a short, guessable value
+# can be confirmed by hashing a guess.
 
 log:NotResolved a rdfs:Class ;
     rdfs:subClassOf log:Entry ;
@@ -876,6 +879,18 @@ log:configLayer a rdf:Property ;
     rdfs:range xsd:string ;
     rdfs:label "configLayer" ;
     rdfs:comment "One config file that contributed to the effective config, lowest precedence first. Provenance, not configuration — which is why the TOML face omits it and the graph face does not. Also bound as the line column `file=`, naming the layer a log:ConfigChange actually wrote — which is why it declares no rdfs:domain: it describes a log:Config and an entry, two things with no common class short of rdfs:Resource, and either narrower domain would type the other into it." .
+
+log:keepsNote a rdf:Property ;
+    rdfs:domain log:Config ;
+    rdfs:range xsd:string ;
+    rdfs:label "keepsNote" ;
+    rdfs:comment "One note key in the `[notes] keep` list of log.toml: an endpoint's note under this key is written to disk as text, not as a sha256: digest (ledger #4852). The operator's statement that the key's values are fit to keep; its text reaches disk and is read by anyone who can read the log." .
+
+log:keptNote a rdf:Property ;
+    rdfs:domain log:Entry ;
+    rdfs:range xsd:string ;
+    rdfs:label "keptNote" ;
+    rdfs:comment "The super-property of every note key an operator keeps as text with `[notes] keep` in log.toml. Each kept key that the vocabulary did not already declare is declared at segment open as `log:keptNote-<key>`, a sub-property of this one, with `log:keyName \"<key>\"`, so a reader of the lifted graph sees the text was kept by policy and not by accident." .
 
 log:Cadence a rdfs:Class ;
     rdfs:label "Cadence" ;

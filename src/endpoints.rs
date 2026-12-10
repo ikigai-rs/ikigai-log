@@ -203,6 +203,16 @@ struct State {
     retention_error: Option<String>,
 }
 
+/// The vocabulary a segment opens with: the host's `base`, with each
+/// `[notes] keep` key it does not already declare declared as a kept note
+/// (ledger #4852). The same `Arc` when there is nothing to declare.
+fn segment_vocabulary(base: &Arc<Vocabulary>, config: &LogConfig) -> Arc<Vocabulary> {
+    match base.keeping_notes(config.kept_notes.iter().map(String::as_str)) {
+        Some(extended) => Arc::new(extended),
+        None => Arc::clone(base),
+    }
+}
+
 impl LogHandle {
     /// A closed handle over `config`, layered from `home` for `app`.
     ///
@@ -307,7 +317,8 @@ impl LogHandle {
             prev: None,
             signer: state.signer.take(),
         };
-        state.writer = Writer::open_with(&state.config, vocabulary.clone(), now, options)?;
+        let segment_vocabulary = segment_vocabulary(&vocabulary, &state.config);
+        state.writer = Writer::open_with(&state.config, segment_vocabulary, now, options)?;
         state.vocabulary = Some(vocabulary);
         Self::retain(&mut state, now, true);
         Ok(state.writer.is_some())
@@ -367,7 +378,7 @@ impl LogHandle {
             };
             state.writer = Some(Writer::open_with_sink_and(
                 &state.config,
-                vocabulary.clone(),
+                segment_vocabulary(&vocabulary, &state.config),
                 now,
                 sink,
                 options,
@@ -480,7 +491,12 @@ impl LogHandle {
             state.writer = Some(writer);
             return Ok(None);
         };
-        let vocabulary = writer.vocabulary().clone();
+        // The successor's vocabulary is the host's, with the keep-list in force
+        // NOW declared: `[notes] keep` takes effect at the next segment.
+        let vocabulary = match &state.vocabulary {
+            Some(base) => segment_vocabulary(base, &state.config),
+            None => writer.vocabulary().clone(),
+        };
         let name = crate::writer::instance_name_of(writer.instance()).to_string();
         // Everything that can fail while the predecessor is still WRITABLE runs
         // first, and puts it back: a rotation that could not open a successor
@@ -682,11 +698,16 @@ impl LogHandle {
         self.state.lock().expect("log state").writer.is_some()
     }
 
-    /// The vocabulary the open segment was opened with, or `None` when nothing is
-    /// open. [`crate::LogTracer`] reads it to tell a declared note key from an
-    /// endpoint's free text (ledger #4852).
+    /// The vocabulary the open segment was opened with, `[notes] keep` keys
+    /// declared, or `None` when nothing is open. [`crate::LogTracer`] reads it
+    /// to tell a declared note key from an endpoint's free text (ledger #4852).
     pub(crate) fn open_vocabulary(&self) -> Option<Arc<Vocabulary>> {
-        self.state.lock().expect("log state").vocabulary.clone()
+        let state = self.state.lock().expect("log state");
+        state
+            .writer
+            .as_ref()
+            .map(|writer| writer.vocabulary().clone())
+            .or_else(|| state.vocabulary.clone())
     }
 
     /// Whether an entry of `class_iri` would land right now: a segment is open
@@ -1623,6 +1644,21 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
     }
     for (key, from, to) in before.retention.changes(&after.retention) {
         record(CONFIG_CHANGE_CLASS, key, from, to);
+    }
+    if before.kept_notes != after.kept_notes {
+        let shown = |keys: &std::collections::BTreeSet<String>| {
+            if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.iter().cloned().collect::<Vec<_>>().join(",")
+            }
+        };
+        record(
+            CONFIG_CHANGE_CLASS,
+            "notes.keep",
+            shown(&before.kept_notes),
+            shown(&after.kept_notes),
+        );
     }
 
     // Said in the response, per key, because it is the part an operator gets

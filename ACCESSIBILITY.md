@@ -42,8 +42,16 @@ This is a library a host uses to write and read its log. People read its files w
 - **Resolution lines** (`src/tracer.rs`): one entry per resolution the kernel traces. An
   endpoint's own note under a key that neither core nor the vocabulary declares is written as
   `key=sha256:` and 64 hex digits, not as its text (ledger #4852), because that text can carry
-  request data. Tested in `tests/note_exposure.rs`: the note's text is absent from the segment
-  file, the digest is present, and the segment verifies and lifts.
+  request data. A key the operator keeps with `[notes] keep` in `log.toml` is written as text,
+  escaped like every other value. Tested in `tests/note_exposure.rs`: the note's text is absent
+  from the segment file, the digest is present, a kept key's text is present, and the segment
+  verifies and lifts.
+- **The `[notes] keep` refusals** (`ConfigError`, in `src/config.rs`): a malformed entry reads
+  `notes.keep: "1model" is not a note key: a letter, then letters, digits, underscores, dots
+  or hyphens (write the key as it appears before the equals sign on a log line)`, and a `keep`
+  that is not a list of strings reads `notes.keep: write a list of note keys in quotes, like
+  keep = ["model", "provider"]`. From a file, each is prefixed with the file's path. One line
+  each, the entry escaped. The characters a key may hold are named in words, not quoted.
 - **The verify report** from `urn:log:verify` (`ChainReport::render` in `src/chain.rs`,
   `text/plain`): one `segment <iri> OK|BROKEN entries=… seals=… level=… prev=… signed=… head=…`
   line per segment, each finding indented under it and prefixed `BROKEN` or `noted`, and a last
@@ -126,6 +134,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Damaged-file report | Pass | `tests/audit_904.rs`: `r8_a_damaged_segment_in_the_directory_is_reported`, run by `cargo test` with the tools and date above. Checks a `segment … BROKEN` line for a damaged file, not its presentation by a host. |
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
 | Endpoint notes on resolution lines: digest, not text, one line | Pass | `tests/note_exposure.rs`, run by `cargo test` on 2026-12-09 with Cargo 1.100.1 and rustc 1.100.1 on macOS, against the ledger #4852 branch; CI repeats it. Checks the file's bytes and that the segment verifies and lifts; not whether people understand a digest column. |
+| `[notes] keep` refusals name the key and say what to write | Pass | `tests/note_exposure.rs`: `a_malformed_keep_entry_is_refused` and `an_unknown_table_or_key_is_refused`, run by `cargo test` on 2026-12-09 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4852 branch; CI repeats it. Checks each message names `notes.keep` (or the unknown key and the right one), says the expected form, and holds no control or bidirectional character; not whether people understand it. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
@@ -184,3 +193,4 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-11-12 | Record current format-test results and blocked accessibility checks with evidence and scope. |
 | 2026-11-21 | The tool-call line, its error text and its test row are listed. |
 | 2026-12-09 | An endpoint's note on a resolution line is a digest; the line, its test row and the long-string limitation are updated. |
+| 2026-12-09 | The `[notes] keep` list: kept text on resolution lines, the two refusal sentences and their test row. |

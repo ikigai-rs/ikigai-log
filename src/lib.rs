@@ -192,8 +192,9 @@ pub use chain::{
     HASH_ALGORITHM,
 };
 pub use config::{
-    instance_iri, level_iri, Bound, ConfigError, Destination, LogConfig, Patch, RetentionPatch,
-    RotationPatch, SealPatch, DEFAULT_INSTANCE_NAME, DEFAULT_LEVEL, INSTANCE_NS, STEM,
+    instance_iri, level_iri, Bound, ConfigError, Destination, LogConfig, NotesPatch, Patch,
+    RetentionPatch, RotationPatch, SealPatch, DEFAULT_INSTANCE_NAME, DEFAULT_LEVEL, INSTANCE_NS,
+    STEM,
 };
 pub use endpoints::{
     LogHandle, CAP_CONFIG, CAP_READ, CAP_WRITE, CONFIG_IRI, RESERVED_COLUMNS, WRITE_IRI,

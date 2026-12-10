@@ -242,7 +242,9 @@ use crate::vocabulary::{
 pub const NOT_RESOLVED_NOTES: [&str; 4] =
     [LIMITED_NOTE, ALIAS_MISS_NOTE, SCOPE_MISS_NOTE, SEALED_NOTE];
 
-/// Every [`TraceEvent::notes`] key core itself writes (ikigai-core 0.5.11). A
+/// Every [`TraceEvent::notes`] key core itself writes (ikigai-core 0.5.11),
+/// pinned against the constants the resolved core exports by
+/// `tests/note_exposure.rs` (`core_notes_matches_the_note_constants_core_exports`). A
 /// note under one of these keys, or under a key the segment's vocabulary
 /// declares, is written verbatim; any other note is an endpoint's own and is
 /// written as a digest. See [`persisted_note`].
@@ -285,7 +287,9 @@ pub const CORE_NOTES: [&str; 24] = [
 /// * a key the open segment's vocabulary declares with `log:keyName`. A host
 ///   that wants an endpoint's note on disk as text (an LLM facade's `model=`,
 ///   say) declares the key with [`Vocabulary::extend`] and so states that its
-///   values are fit to keep.
+///   values are fit to keep. An operator does the same without code with
+///   `[notes] keep = ["model"]` in `log.toml`: each kept key is declared in the
+///   vocabulary the next segment opens with ([`Vocabulary::keeping_notes`]).
 ///
 /// Any other note keeps its column, so the line still says the endpoint noted
 /// something and two equal notes still compare equal, but its value is
