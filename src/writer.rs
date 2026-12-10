@@ -171,6 +171,12 @@ pub trait LineSink: Send {
     /// one and a file does.
     fn write_line(&mut self, line: &str) -> io::Result<()>;
 
+    /// Write several lines, each with its terminator. A sink that can write
+    /// them in one call does, so a reader never sees half of them.
+    fn write_lines(&mut self, lines: &[&str]) -> io::Result<()> {
+        lines.iter().try_for_each(|l| self.write_line(l))
+    }
+
     /// Flush. Called after **every** entry — see the module docs.
     fn flush(&mut self) -> io::Result<()>;
 }
@@ -216,9 +222,25 @@ pub struct FileSink(std::fs::File);
 
 #[cfg(not(target_family = "wasm"))]
 impl LineSink for FileSink {
+    fn write_lines(&mut self, lines: &[&str]) -> io::Result<()> {
+        use io::Write;
+        let mut bytes = Vec::new();
+        for line in lines {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+        }
+        self.0.write_all(&bytes)
+    }
+
     fn write_line(&mut self, line: &str) -> io::Result<()> {
         use io::Write;
-        writeln!(self.0, "{line}")
+        // The line and its newline in ONE write call: a reader that opens the
+        // file between two writes would see a line with no newline, which
+        // reads as a torn line in a healthy log.
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+        self.0.write_all(&bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -622,12 +644,13 @@ impl Writer {
         )?;
 
         let rendered = header.render()?;
-        for line in rendered.lines() {
-            sink.write_line(line).map_err(|e| io_error(&path, e))?;
-        }
         // The blank line `Header::render` ends with is the header/entries
-        // separator, and `lines()` drops trailing empties — so write it here.
-        sink.write_line("").map_err(|e| io_error(&path, e))?;
+        // separator, and `lines()` drops trailing empties — so add it here.
+        // The whole header goes in one write where the sink can.
+        let mut header_lines: Vec<&str> = rendered.lines().collect();
+        header_lines.push("");
+        sink.write_lines(&header_lines)
+            .map_err(|e| io_error(&path, e))?;
         sink.flush().map_err(|e| io_error(&path, e))?;
 
         let chain = Chain::open(&header);

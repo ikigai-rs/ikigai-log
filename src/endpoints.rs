@@ -115,13 +115,20 @@ pub const WRITE_IRI: &str = "urn:log:write";
 ///   under, the scope a refusal lacked, and the kind of error an invocation that
 ///   ran returned. A caller holding only [`CAP_WRITE`] must not be able to say
 ///   it ran under `urn:cap:root`, or that something failed or was refused.
+/// * `trace`, `span`, `parent`, `dur` — the tracer's: which recorded trace a line
+///   belongs to, which span it is, whose child, and how long it ran. A caller
+///   stating them could write a whole span into someone's trace.
 /// * `pid`, `configured`, `next` — the writer's own markers': which process,
 ///   which name it was asked for, which segment a rotation rolled into.
 ///
 /// Refused rather than stripped: a write that silently lost a column it was
 /// given would be a quieter lie than the one it prevents.
-pub const RESERVED_COLUMNS: [&str; 8] = [
+pub const RESERVED_COLUMNS: [&str; 12] = [
     "seq",
+    "trace",
+    "span",
+    "parent",
+    "dur",
     crate::vocabulary::PRINCIPAL_KEY,
     "cap",
     ikigai_core::DENIED_NOTE,
@@ -1010,7 +1017,7 @@ pub(crate) fn blank(name: &str) -> Error {
 /// string for a `sink` that carries no body (`sink urn:log:write msg=…` typed at
 /// the REPL), so refusing a blank one would refuse every write that names its
 /// prose with `msg=`.
-fn body<'a>(inv: &'a Invocation<'a>) -> Result<Option<&'a str>> {
+pub(crate) fn body<'a>(inv: &'a Invocation<'a>) -> Result<Option<&'a str>> {
     match inv.inline_str("content") {
         Err(Error::MissingArgument(_)) => Ok(None),
         Err(e) => Err(e),

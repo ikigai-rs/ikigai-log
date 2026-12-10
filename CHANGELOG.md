@@ -3,7 +3,93 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
-## Unreleased (0.16.0: breaking, see Upgrading)
+## Unreleased (0.16.1: additive)
+
+### Changed
+
+- A capability denial inside a Sink recording is written to the log at every level and past the
+  span bound; the Sink counts the lines it forwards and says only what was not written.
+- `FileSink` writes a line and its newline, and a whole header, in one call, so a reader never
+  sees a torn line in a log being written, rotation included. `LogScan::headers_cut` counts a
+  segment cut inside its header, from one listing of the directory; an empty segment (being
+  made) and a `.log` file not in this format are not counted. A trace read back without its
+  root span says so in every face, the JSON's `incomplete` key included.
+- One function (`is_hidden`) decides which characters are hidden for the outline, the Turtle and
+  the JSON; the Turtle writes an IRI holding one in full, escaped at its own position.
+  `TraceRecorder::scan_bound` and `is_hidden_char` are new public names.
+- Quoted values in every error and in the verify report (`line::shown`, used by `chain`,
+  `access`, `segments` and `graph`) now also escape the zero-width characters and joiners,
+  word joiners and invisible operators, the Arabic letter mark and the byte order mark.
+- The read-back of the log keeps an index of trace ids per segment file (32 bytes a trace
+  with its key, plus each segment's root targets and principals once; measured 32 to 58 bytes
+  a trace live, and under 82 MiB at the 64 MiB scan bound in the worst case), never the
+  assembled traces, reparsing only a segment file that is new or changed. A found read parses
+  only its id's lines in the segments that hold it; a miss parses nothing. The set merges the
+  index as a stream and lists at most the recorder's trace bound of the newest traces on disk,
+  saying how many more there are (`LogScan::traces_not_listed`, JSON `notListed`); each can
+  still be read by its id. A caller with no principal who cannot read every trace is answered
+  an empty listing from disk with nothing merged, and is never served a trace from disk,
+  ownerless ones included; an owner's listing merges only their own entries. Only a caller
+  with a principal, `urn:cap:log:trace:record` or `urn:cap:log:trace:read` can cause a segment
+  file to be parsed; any other caller is served the index when it is current and is otherwise
+  told the log was not read for it.
+  `TraceRecorder::indexed_on_disk` counts the index's entries.
+
+### Added
+
+- `TraceRecorder`: a bounded recorder of traced resolutions, asked for per request
+  (`TraceRecorder::record`, or the Sink on `urn:log:trace`). It is seeded by the host
+  (`TraceRecorder::new(seed)`), reads no clock and builds on wasm32. It can read traces back
+  from the log on disk (`with_log`).
+- `trace_space`: `urn:log:trace` (Source: the set, newest first; Sink: record `target=` with
+  `verb=` under the caller's capability, requires `urn:cap:log:trace:record`),
+  `urn:log:trace:id:{id}` (outline, PROV-O Turtle, cacheable for a trace in memory, JSON),
+  `urn:log:trace:id:{id}:span:{n}`, `urn:log:trace:target:{iri}`,
+  `urn:log:trace:principal:{p}` (requires `urn:cap:log:trace:read`) and `urn:log:trace:diff`
+  (`a=`, `b=`, composed from `urn:rdf:diff`). `CAP_TRACE_READ` reads any trace.
+- `LogTracer::with_trace`: writes `trace=<id>` on every line of a recorded resolution.
+- `traces_in_segments` and `traces_in_directory`: a trace assembled from `trace=` lines.
+- A shortened read-back says so in every face: segments past the 64 MiB scan bound or over the
+  16 MiB segment bound, segments and lines that could not be read (`LogScan`, `scan_directory`,
+  `TraceRecorder::list_scanned` and `get_scanned`), and lines or spans left out on assembly
+  (columns out of order, a repeated span id, a parent cycle). `with_scan_bound` lowers the scan
+  bound.
+- A recording through the Sink on a recorder made `with_log` writes its `trace=` lines to the
+  log, stamped by the kernel's clock, when the log is open and its level includes them
+  (resolutions from `debug`, cache hits from `trace`); otherwise the answer says which of these
+  kept it in memory only. The span and byte bounds are on the recording only: the host's log
+  gets every line of a recorded request. An empty `content` beside `target=` is no content.
+- A trace past its span or byte bound keeps its root and its outer spans (those with the
+  greatest subtree height) and leaves out the inner ones, counted and said in words.
+- A torn last line is said only of the traces with a line in its segment.
+- A span that ran under zero scopes is shown only to a reader holding every scope (root), in
+  memory and on read-back alike.
+- A recording asks the kernel for dependency notes (`wants_dependencies`), so a recorded
+  request writes `depends-on=` columns to the host's log.
+- A torn last line (a segment's last line with no newline) is left out of the traces in its
+  segment and said; a not-found answer is the same for an id that is not readable and one that does not
+  exist; `with_scan_bound(0)` is refused and the sentence names the bound in force.
+- The Turtle and JSON faces escape bidi marks, zero-width characters and C1 controls as
+  `\uXXXX`.
+- Vocabulary terms: `log:Trace`, `log:traceId` (`trace=`), `log:dependsOn` (`depends-on`,
+  range `rdfs:Resource`), `log:incomplete`, `log:leftOut`, `log:withheldSpans`, `log:hasSpan`,
+  `log:traceOutcome`, `log:argumentName`, `log:argumentsDigest`. The published namespace needs
+  a manual deploy.
+
+### Upgrade
+
+- A note an endpoint writes under one of the log's own column names (`trace`, `span`, `parent`,
+  `dur`, `cap`, `worker`, `principal`, `seq`) is written as `note-<key>`; `urn:log:write` refuses
+  `trace`, `span`, `parent` and `dur` as it does `seq`.
+- `trace=` is a new column on new lines only. A segment written by an older release reads and
+  verifies exactly as before (`tests/upgrade.rs`, fixtures from 0.9.2, 0.12.0, 0.15.1 and
+  0.16.0). An older reader (0.16.0, 0.15.1, 0.12.0 and 0.9.2, each run) verifies a 0.16.1
+  segment and reads `trace=` as
+  an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`), keeping the rest of the
+  line. A restart loses every trace the in-memory recorder held; the `trace=` lines stay on
+  disk and `TraceRecorder::with_log` reads them back.
+
+## 0.16.0 (breaking, see Upgrading)
 
 ### Added
 

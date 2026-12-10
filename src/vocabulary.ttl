@@ -45,7 +45,7 @@
 <https://ikigai-rs.dev/ns/log> a owl:Ontology ;
     rdfs:label "ikigai-log vocabulary" ;
     rdfs:comment "The log's own terms: entry classes under log:Entry (a prov:Activity), the level ladder, and the key bindings that make the line format's key= columns into RDF. Also the transreptor's term table and the level dial's threshold table, embedded in the ikigai-log crate." ;
-    owl:versionInfo "0.16.0" .
+    owl:versionInfo "0.16.1" .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # The spine
@@ -978,3 +978,64 @@ log:prevSeal a rdf:Property ;
     rdfs:range xsd:string ;
     rdfs:label "prevSeal" ;
     rdfs:comment "The prior segment's final seal, from the @prev header — or the token `genesis`, which is always written rather than left absent so that a missing @prev is unambiguously an error. Precisely: the hash on the predecessor's LAST #seal line, or its header hash h0 when it never sealed (a crashed process must not leave its successor unchainable, or a crash and an erasure would look alike). The chain spans rotations; without it, rotation is the seam at which a whole file can be replaced and nothing detects it, and every other test still passes." .
+
+log:Trace a rdfs:Class ;
+    rdfs:subClassOf prov:Bundle ;
+    rdfs:label "Trace" ;
+    rdfs:comment "One recorded traced resolution, named urn:log:trace:id:{id}: the spans one Kernel::issue_traced call reported, recorded once and never rewritten. Each span is a prov:Activity linked to its parent by prov:wasInformedBy. A trace shorter than what was written says so with log:incomplete true and one log:leftOut sentence per cause: its span or byte bound (past which the root and the outer spans are kept and the inner ones left out and counted), lines or spans left out on assembly (columns out of order, a repeated span id, a parent cycle), and segments the read-back of the log did not read. A reader is not shown spans it lacks the scopes of, and log:withheldSpans counts them." .
+
+log:traceId a rdf:Property ;
+    log:keyName "trace" ;
+    rdfs:domain log:Entry ;
+    rdfs:range xsd:string ;
+    rdfs:label "traceId" ;
+    rdfs:comment "The id of the recorded trace this entry's resolution belongs to (urn:log:trace:id:{id}). Written only by a tracer recording a trace (ikigai-log 0.16.1); a line without it is an untraced resolution or one written by an older release, and an older reader reads the column as an undeclared key and keeps the rest of the line. A note an endpoint writes under one of the log's own column names (trace, span, parent, dur, cap, worker, principal, seq) is written as note-<key>, so a note can never pass for the column; the read-back takes the tracer's own columns by position and trusts no note." .
+
+log:dependsOn a rdf:Property ;
+    log:keyName "depends-on" ;
+    rdfs:domain log:Entry ;
+    rdfs:range rdfs:Resource ;
+    rdfs:label "dependsOn" ;
+    rdfs:comment "A name the span's result depends on, from the span's depends-on trace note when the kernel provides one." .
+
+log:incomplete a rdf:Property ;
+    rdfs:domain log:Trace ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "incomplete" ;
+    rdfs:comment "True when the trace is shorter than what was written: it reached its span or byte bound, so inner spans were left out (the root and the outer spans are kept), lines or spans were left out when it was assembled, or the read-back of the log did not read every segment. log:leftOut says which, in words." .
+
+log:leftOut a rdf:Property ;
+    rdfs:domain log:Trace ;
+    rdfs:range xsd:string ;
+    rdfs:label "leftOut" ;
+    rdfs:comment "One sentence saying how and why this trace is shorter than what was written: the bound it reached and how many spans were not recorded, how many lines or spans were left out on assembly and why, or how many segments and bytes the read-back of the log did not read." .
+
+log:withheldSpans a rdf:Property ;
+    rdfs:domain log:Trace ;
+    rdfs:range xsd:integer ;
+    rdfs:label "withheldSpans" ;
+    rdfs:comment "How many spans of the trace this reader was not shown because it does not hold their scopes." .
+
+log:hasSpan a rdf:Property ;
+    rdfs:domain log:Trace ;
+    rdfs:range prov:Activity ;
+    rdfs:label "hasSpan" ;
+    rdfs:comment "A span of this recorded trace, named urn:log:trace:id:{id}:span:{n}. Only spans the reader may see are linked; log:withheldSpans counts the rest." .
+
+log:traceOutcome a rdf:Property ;
+    rdfs:domain log:Trace ;
+    rdfs:range xsd:string ;
+    rdfs:label "traceOutcome" ;
+    rdfs:comment "ok, or the error kind the traced resolution answered. Never the error's message." .
+
+log:argumentName a rdf:Property ;
+    rdfs:domain log:Entry ;
+    rdfs:range xsd:string ;
+    rdfs:label "argumentName" ;
+    rdfs:comment "The name of one argument the recorded request carried: the root span of a recorded trace only, since a tracer is told nothing of a sub-request's arguments. Never its value." .
+
+log:argumentsDigest a rdf:Property ;
+    rdfs:domain log:Entry ;
+    rdfs:range xsd:string ;
+    rdfs:label "argumentsDigest" ;
+    rdfs:comment "One sha256 digest over the recorded request's argument names and values, keyed by the recorder's seed: equal within one recorder for equal arguments, and not a lookup key for a short value anywhere else. The values themselves are never recorded." .

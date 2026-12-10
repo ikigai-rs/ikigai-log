@@ -178,6 +178,7 @@ fn every_class_is_placeable_on_the_dial() {
         log("RetentionPolicy"),
         log("CredentialKind"),
         log("Session"),
+        log("Trace"),
     ];
     for class in vocab.classes() {
         if structural.contains(&class.iri) {
@@ -1167,7 +1168,7 @@ fn the_typed_write_takes_its_fields_in_the_lines_own_tail_syntax() {
                 ("subject", "urn:calendar:today"),
                 // `cap=` is the kernel's column and the door refuses it (ledger
                 // #904); a repeated key is shown with one a caller owns.
-                ("fields", r#"span=7 dur=12 tag=fs tag=net msg="two words""#),
+                ("fields", r#"lat=7 size=12 tag=fs tag=net msg="two words""#),
             ],
         ),
         &Capability::root(),
@@ -1183,8 +1184,8 @@ fn the_typed_write_takes_its_fields_in_the_lines_own_tail_syntax() {
             _ => None,
         })
         .expect("the resolution");
-    assert_eq!(entry.get("span"), Some("7"));
-    assert_eq!(entry.get("dur"), Some("12"));
+    assert_eq!(entry.get("lat"), Some("7"));
+    assert_eq!(entry.get("size"), Some("12"));
     assert_eq!(
         entry.all("tag").collect::<Vec<_>>(),
         vec!["fs", "net"],

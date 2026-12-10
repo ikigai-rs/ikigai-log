@@ -900,6 +900,130 @@ kernel.set_swap_observer(tracer.swap_observer()); // tracer: a LogTracer over th
   silently. With no segment open, nothing is written, as for any entry.
 * `log:Swap` is always-land, like `log:ConfigChange`: no level excludes it.
 
+## A recorded trace is a resource
+
+`Kernel::issue_traced` traces one resolution. `TraceRecorder` keeps it, recorded once and never
+rewritten, under names a caller can resolve. Bind `trace_space(recorder)` above
+`endpoints::space`, bind `ikigai_rdf::space()` for the diff, and call `recorder.attach(&kernel)`
+for the Sink.
+
+| Name | Verb | Floor | Answer |
+|---|---|---|---|
+| `urn:log:trace` | Source | none (owner rule) | the traces you may read, newest first: id, root target, start, duration, outcome, spans shown and withheld |
+| `urn:log:trace` | Sink, `target=` (or piped `content`), `verb=` | `urn:cap:log:trace:record` | resolves the target under the caller's own capability with tracing on, stores the trace, answers its id |
+| `urn:log:trace:id:{id}` | Source | none (owner rule) | one trace: `text/plain` outline, `text/turtle` PROV-O (cacheable), `application/json` |
+| `urn:log:trace:id:{id}:span:{n}` | Source | none (owner rule) | one span, its depth from the whole trace |
+| `urn:log:trace:target:{iri}` | Source | none (owner rule) | the traces whose root resolved `iri` |
+| `urn:log:trace:principal:{p}` | Source | `urn:cap:log:trace:read` | the traces `p` recorded |
+| `urn:log:trace:diff` | Source, `a=`, `b=` | none (owner rule) | what differs between two traces, ids, times and durations aside, computed by `urn:rdf:diff` |
+
+* **Who reads.** A caller reads the traces it recorded; `urn:cap:log:trace:read` reads any.
+  That owner rule is not a declared floor, since the owner needs no scope to read its own. A
+  span is shown only to a reader that holds every scope it ran under (an exclusion scope
+  counts when the reader carries the same one), and every answer says how many were withheld.
+* **Never recorded:** argument values, representation bytes, error messages. The root span
+  keeps the argument names and one digest keyed by the recorder's seed. Notes are kept by key
+  (`KEPT_NOTE_KEYS`), and a span's status is decided from its whole event, before any note is
+  dropped.
+* **Bounds say so.** A full recorder drops whole oldest traces, and the set says how many. A
+  trace past its span or byte bound says, in words, that it is incomplete and how many spans
+  it left out. The bound is held to the OUTER spans: the root and the outer spans stay and the
+  innermost are left out and counted ("outer" is the greatest subtree height: a span with
+  deeper work under it is kept before a leaf), on a live recording and on read-back alike. The bound is
+  on the recording only: the host's log keeps every line. Worst case in memory at the
+  defaults: 256 traces × 262,144 accounted bytes = 67,108,864 bytes. The count is true because
+  every string a span keeps is bounded where it is kept: a note value or status string is cut at
+  `MAX_VALUE_BYTES` (512) with `…`, and a scope is counted whole. A span's scopes are shown up
+  to `MAX_SCOPES_SHOWN` (16); the rest are counted, and every scope is still checked. A span
+  that ran under no scope at all is for the root alone, in memory and read back. A span with
+  no clock reading says "did not run" rather than a duration.
+* **Reading the log on disk.** The read-back keeps an index of the trace ids per segment file,
+  and parses a segment file again only when it is new or has changed (its size or time): a line
+  appended to the live segment reparses that segment alone, and a rotation or retention only
+  the files it made or removed. Only a caller that could own a trace on disk or read every
+  trace (a principal, `urn:cap:log:trace:record`, `urn:cap:log:trace:read`, or root) can cause
+  a segment file to be parsed, so an owner reads their own trace back with no other read first.
+  Any other caller is served the index when it is current and is otherwise told "the log on
+  disk was not read for you", so a caller with no principal and no scopes cannot make the host
+  read the log. A torn last line is said only of the traces that have a line in the torn
+  segment.
+* **What the read-back keeps.** Per segment file, one entry per trace id with a line in it: a
+  64-bit hash of the id keyed by the recorder's seed, the earliest start, the owner, the root's
+  target and where it first appears. An entry is 32 bytes with its key, in a vector sorted by
+  key and sized to fit (no hash map's empty buckets); each segment's principals are held once,
+  and its root targets once, end to end in one string with 4 bytes of offset each. The index
+  never holds an assembled trace, and is bounded by the 64 MiB scan bound: an indexed line adds
+  at most 60 bytes beside the bytes of a new target and a new principal, and the shortest line
+  the read-back indexes is about 47 bytes beside those, so the index is under 1.3 times the
+  bytes it read: **under 82 MiB at the 64 MiB scan bound**, beside the recorder's own 64 MiB
+  worst case. Measured live (a counting allocator, not the resident set), at the scan bound:
+  11.6 MiB for 381,182 traces with 50 root targets (32 bytes a trace), 20.9 MiB for 372,927
+  traces each with its own root target (58 bytes a trace), and 47.4 MiB for 1,155,472 traces
+  in the shortest lines it indexes, each with its own target (43 bytes a trace, the worst
+  case). While the index is built the heap peaks higher, by one segment's text (at most
+  16 MiB) and the maps that segment is gathered in: +33.9 MiB, +47.3 MiB and +105.4 MiB for
+  those three logs. Beside the index, at most the recorder's trace bound of assembled traces
+  are kept (256 by default, each held to the recorder's byte bound), so the worst case kept
+  there is the same 64 MiB as the recorder's own; an assembled trace is dropped when a segment
+  file holding it changes.
+* **On disk.** `LogTracer::with_trace(id)` as the recording's forward tracer writes `trace=<id>`
+  on every line, and `TraceRecorder::with_log(handle)` reads a trace back from those lines
+  behind the same names after a restart. A recording made through the Sink on a recorder made
+  `with_log` writes its `trace=` lines there itself, stamped by the kernel's clock, **when the
+  log is open and its level includes them**: a resolution is written from level `debug`, a cache
+  hit from level `trace`, and a capability denial at every level, past the span bound too (a
+  recording hides no denial the host's log would hold). On a kernel with no clock or a log that
+  is not open it stays in memory only. Otherwise the Sink counts each line as it forwards it and
+  says only what is true: how many spans were not written and why (level below `debug`, cache
+  hits below `trace`, the log closed while the target ran), how many of the spans were
+  written. On wasm32 there is no log file to write to: the Sink counts nothing
+  and says nothing about lines. A span past the recorder's span or byte bound is written all the same: the bound is on the recording only. The log does not record that a cache hit was left out: a trace
+  read back from a log at level `debug` shows its other spans, with nothing said of the missing
+  hit. A trace read back whose root line is not in the log says so in every face.
+* **What a read-back costs.** The first read parses every segment file once to build the
+  index, and counts the unparsable lines among those; after that only a new or changed file
+  is parsed. A found read then parses only the lines holding its id, in only the segment files
+  that hold it. A miss (an id that does not exist, or one the caller may not read) parses
+  nothing more and answers the same bytes either way, with the whole log's unparsable count.
+  The set and its partitions merge the segments' sorted entries as a stream, keeping only the
+  recorder's trace bound of the newest, assemble at most that many and say how many more there
+  are ("N older traces read back from the log are not listed", JSON `notListed`); each can
+  still be read by its id. A caller with no principal who cannot read every trace is answered
+  an empty listing from disk at once, with nothing merged; an owner's listing merges only the
+  entries of their own traces. Measured with `cargo test --release --test trace_index_cost --
+  --ignored --nocapture` on an 11th Gen Intel Core i7-11800H, over 4 segments (67.1 MB)
+  holding 372,927 one-span traces, each with its own root target: the index built in 0.98 s;
+  the first list 0.25 s; a second list by root 54 ms, its heap peaking 0.1 MiB above the
+  index; a list by a principal 0.21 s (assembling their newest 256); a list by a caller with
+  no principal and no scope 0.1 ms, nothing allocated; a found read of the oldest trace 13 ms;
+  a miss 0.1 ms; a list after one line was appended to the last segment 0.50 s (that segment
+  reparsed). A `.log` file in the
+  directory that does not begin with the log's format line is not a segment and is ignored; an
+  empty one is a segment being made and is not counted.
+* **A shortened read-back says so.** The read-back reads at most 64 MiB of segments
+  (`with_scan_bound` lowers it) and no segment over 16 MiB. Whatever it did not read is stated
+  in every face (outline, JSON `leftOut` and `logNotRead`, Turtle `log:leftOut`, the set and a
+  not-found answer): how many segments and bytes, and why. So is what assembly left out: a line
+  whose own columns are out of order or name no span, a repeated span id, and spans whose
+  parent links form a cycle, each counted with its reason. `log:incomplete` is true for any of
+  these, as for a trace past its own bound.
+* **`verb=` on the Sink performs the request.** `verb=sink` and `verb=delete` run the write or
+  the delete with no content and no arguments, under the caller's capability; recording is
+  not a dry run. **`note-<key>`:** a note an endpoint writes under one of the log's own column
+  names (`trace`, `span`, `parent`, `dur`, `cap`, `worker`, `principal`, `seq`) is written as
+  `note-<key>`, so it cannot pass for the column. **Two spans with one id:** the one placed
+  first in tree order is kept, and the outline says so.
+* **Cost, measured.** `cargo test --release --test trace_cost -- --ignored --nocapture` on an
+  11th Gen Intel Core i7-11800H: a three-span resolution took 3.46 µs unrecorded and 7.37 µs
+  recorded, 3.91 µs more (about 1.3 µs a span). Nothing is installed ambiently: a resolution
+  that is not recorded pays nothing.
+* **Upgrade.** `trace=` is a new column on new lines. A segment written by any older release
+  reads and verifies as before (`tests/upgrade.rs`, one fixture per release under
+  `tests/fixtures/older/`). Releases 0.16.0, 0.15.1, 0.12.0 and 0.9.2, each run over a 0.16.1
+  segment, verify it and keep `trace=` as an undeclared key (`logkey:trace`,
+  `log:undeclaredKey "trace"`), keeping the rest of the line (`older-readers-of-0.16.1.txt`;
+  `generator.rs` beside it says how each was built).
+
 ## One dial, and a floor it cannot reach
 
 The verbosity level is a **vocabulary fact**: `log:rank` orders the ladder,

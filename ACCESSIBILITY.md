@@ -58,6 +58,18 @@ This is a library a host uses to write and read its log. People read its files w
   hole in the chain`. Verify says a damaged record in one sentence (`noted retention: the
   retention record for … is damaged: 1 line could not be read and was skipped, …`), and the
   preview says in one line when a held-back clock defers retention (`deferred: …`).
+- **Recorded traces** (`src/trace.rs`, `text/plain`): the outline of `urn:log:trace:id:{id}`
+  is the accessible face. Its first line names the trace, how many spans are shown, the root
+  and the outcome. Then come lines stating, in words, how many spans were withheld, that the
+  trace is incomplete and why ("reached its bound of 3 spans and 1 more span was not
+  recorded"), and whether it was read back from disk. After that, one span per line:
+  `span 1 depth 1: urn:test:leaf, 0 ms, uncached (declared)`. Each line states its depth in
+  words ("depth unknown (its parent, span 0, was not recorded)" for an orphan), its target, its
+  duration or "did not run", and "cached", "computed", "uncached (reason)", "failed (kind)" or
+  "denied, lacking <scope>". Indentation repeats the depth and carries nothing alone. The set,
+  its partitions and the diff list one trace or one statement per line in the same style.
+  Every value is escaped like a log line; a value over 512 bytes is shown cut with `…` and
+  the line says so.
 - **Other text answers**: `urn:log:write` answers the new entry's IRI, or says in words why
   nothing was written (`closed: no segment is open, …`, `filtered: … is below this segment's
   level …`); `urn:log:segments` lists
@@ -120,6 +132,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Timestamp bounds and payload round trips | Pass | `tests/audit_3436.rs`: `out_of_format_timestamps_are_refused_before_writing` and `timestamp_endpoints_and_payloads_survive_lines_and_turtle`, run by `cargo test` with the tools and date above. Checks printable rejection beyond year 9999 and supported timestamp/payload round trips; no assistive technology check. |
 | Damaged-file report | Pass | `tests/audit_904.rs`: `r8_a_damaged_segment_in_the_directory_is_reported`, run by `cargo test` with the tools and date above. Checks a `segment … BROKEN` line for a damaged file, not its presentation by a host. |
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
+| Recorded-trace outline: one span per line, depth, duration and status in words, escaped values, bounds and withheld counts in words with correct plurals | Pass | `tests/trace.rs`, run by `cargo test` on 2026-12-06 with Cargo 1.100 on Linux on the branch that added it (ledger #4774); CI repeats it. Checks text, not how a host or a screen reader presents it. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
@@ -145,6 +158,9 @@ testing. The user impacts below remain unevaluated:
 - **A parenthesized plural** ends the verify report (`verified 1 segment(s), 0 broken`), whose
   punctuation may add speech verbosity depending on screen reader settings.
 - Times are always UTC; a reader converts to local time themselves.
+- **A trace outline repeats depth as indentation**, two spaces a level up to 32; the words
+  carry it, and the indentation may be announced as spaces.
+- **Trace ids and argument digests are long opaque strings** (32 and 64 hex digits).
 - Every message is English only.
 
 ## Contributing
@@ -177,3 +193,4 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-11-02 | Log lines escape bidirectional formatting characters; the limitation row is removed. |
 | 2026-11-12 | Record current format-test results and blocked accessibility checks with evidence and scope. |
 | 2026-11-21 | The tool-call line, its error text and its test row are listed. |
+| 2026-12-06 | The recorded-trace outline, set, partitions and diff, their test row and two limitations are listed. |
