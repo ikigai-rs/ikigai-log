@@ -117,10 +117,15 @@ pub const WRITE_IRI: &str = "urn:log:write";
 ///   it ran under `urn:cap:root`, or that something failed or was refused.
 /// * `pid`, `configured`, `next` — the writer's own markers': which process,
 ///   which name it was asked for, which segment a rotation rolled into.
+/// * `credential`, `grant` — the door's: on a `log:Access` line, how the door
+///   knew who the caller was and which grant the request ran under, both
+///   written by [`AccessLog`](crate::AccessLog) from what the door checked. A
+///   caller stating them could claim a passkey it never showed or a grant it
+///   was never given.
 ///
 /// Refused rather than stripped: a write that silently lost a column it was
 /// given would be a quieter lie than the one it prevents.
-pub const RESERVED_COLUMNS: [&str; 8] = [
+pub const RESERVED_COLUMNS: [&str; 10] = [
     "seq",
     crate::vocabulary::PRINCIPAL_KEY,
     "cap",
@@ -129,6 +134,8 @@ pub const RESERVED_COLUMNS: [&str; 8] = [
     "pid",
     "configured",
     "next",
+    "credential",
+    "grant",
 ];
 /// The effective configuration.
 pub const CONFIG_IRI: &str = "urn:log:config";
@@ -1180,9 +1187,10 @@ pub fn write(handle: Arc<LogHandle>) -> FnEndpoint {
                  Returns the IRI of the entry in the segment it landed in, or says so when the \
                  class was below the segment's level or no segment is open. The log's own \
                  markers (every always-land class: stops, rotations, level changes, seals, \
-                 refusals) and the columns it writes itself (seq, principal, cap, denied, failed, pid, \
-                 configured, next) are refused. The segment's level is fixed for its whole life, \
-                 so a level change takes effect at the next segment.",
+                 refusals) and the columns it writes itself (seq, principal, cap, denied, \
+                 failed, pid, configured, next, credential, grant) are refused. The segment's \
+                 level is fixed for its whole life, so a level change takes effect at the next \
+                 segment.",
             )
             .verb(Verb::Meta)
             .action(
@@ -1239,7 +1247,7 @@ pub fn write(handle: Arc<LogHandle>) -> FnEndpoint {
                                  `dur=12 tag=a tag=b msg=\"two words\"`. Same scanner as the \
                                  file, so quoting, escaping and repeated keys behave identically. \
                                  The log's own columns (seq, principal, cap, denied, failed, pid, \
-                                 configured, next) are refused",
+                                 configured, next, credential, grant) are refused",
                             )
                             .class(XSD_STRING)
                             .optional(),

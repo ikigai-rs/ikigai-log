@@ -695,6 +695,9 @@ fn r4b_a_caller_cannot_restate_reserved_columns() {
         "configured=urn:ikigai:instance:other",
         "next=urn:log:bug:seg:2030-01-01T00-00-00Z",
         "dur=1 cap=urn:cap:fs",
+        "credential=https://ikigai-rs.dev/ns/log#passkey",
+        "grant=urn:cap:root",
+        "dur=1 grant=urn:grant:other",
     ] {
         let wrote = sink_as(&k, &[("msg", "x"), ("fields", fields)], &only_write);
         assert!(refused_as_argument(&wrote, "fields"), "{fields}: {wrote:?}");

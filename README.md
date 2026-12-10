@@ -97,7 +97,8 @@ anyone**, so `urn:log:write` refuses, with `InvalidArgument`:
   (the host's: minted into the capability at its door, or named through
   `Principal::new` and a per-tenant tracer), `cap`, `denied` and `failed` (the
   kernel's: the authority a resolution held, the scope a refusal lacked, the kind
-  of error an invocation that ran returned), and `pid`, `configured` and `next` (the writer's markers'). The list
+  of error an invocation that ran returned), `pid`, `configured` and `next` (the writer's markers'),
+  and `credential` and `grant` (the door's, on a `log:Access` line). The list
   is `RESERVED_COLUMNS`. A tenant that could write `principal=` could attribute
   its entries to another tenant, with a `prov:Delegation` in the graph to prove
   it. The entry IS attributed, from the capability the write ran under: a door that

@@ -45,8 +45,17 @@ with the first release that changes a public name.
 - `log:verb` has domain `log:Entry`, not `log:Access`: ikigai-core 0.5.11 writes a `verb=`
   column on the kernel's own entries, and the narrower domain would have typed each of them a
   door request. No line changes shape.
+- `urn:log:write` refuses `credential=` and `grant=` in `fields` (ledger #4872), as it already
+  refused `principal=`: on a `log:Access` line they say how the door knew the caller and which
+  grant the request ran under, so a caller holding only `CAP_WRITE` could otherwise claim
+  either. `RESERVED_COLUMNS` is now `[&str; 10]`; `AccessLog` still writes both columns.
 
 ### Upgrading
+
+- `RESERVED_COLUMNS` changed type from `[&str; 8]` to `[&str; 10]`; code that names the array
+  type breaks, code that iterates it or calls `contains` does not. A caller that passed
+  `credential=` or `grant=` to `urn:log:write` now gets an `InvalidArgument` naming `fields`;
+  write door lines through `AccessLog` instead.
 
 - `LogConfig` and `Patch` gained a public field each and are not `#[non_exhaustive]`, so code
   that builds either with a full struct literal (no `..Default::default()`) stops compiling;
