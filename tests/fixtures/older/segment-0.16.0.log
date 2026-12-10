@@ -1,0 +1,14 @@
+# ikigai-log v1
+@prefix log:  <https://ikigai-rs.dev/ns/log#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@name     urn:log:fixture:2023-11-14T22-13-20Z
+@instance urn:ikigai:instance:fixture
+@level    log:trace
+@started  2023-11-14T22:13:20.000Z
+@prev     genesis
+
+
+2023-11-14T22:13:20.000Z log:ProcessStart urn:ikigai:instance:fixture seq=1 pid=43665
+2023-11-14T22:13:20.100Z log:Resolution urn:fixture:parent seq=2 worker=main span=0 dur=0 uncached=declared verb=source
+2023-11-14T22:13:21.000Z log:ProcessStop urn:ikigai:instance:fixture seq=3
+#seal 1-3 sha256:9fa4e5d73d8b36ec56a5f210b2cb3490528e22ffcb82a95e39121e19d016aab9

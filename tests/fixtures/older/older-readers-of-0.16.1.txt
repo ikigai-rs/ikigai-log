@@ -1,0 +1,8 @@
+# What an older ikigai-log does with a segment 0.16.1 wrote (segment-0.16.1.log, one trace= line).
+# Produced by generator.rs, built against each published release from crates.io (0.16.0 here), run as: gen read segment-0.16.1.log
+== ikigai-log 0.16.0 reading segment-0.16.1.log
+verify ok: true
+transrept ok
+turtle: 	log:level log:trace ;
+turtle: 	logkey:trace "6671a7a5310977e554666e150ee2f966" ;
+turtle: 	log:undeclaredKey "trace" .

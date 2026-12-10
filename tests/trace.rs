@@ -421,11 +421,11 @@ fn a_cache_hit_and_an_uncached_read_say_so_with_the_reason() {
     .unwrap();
     let cached: Vec<&str> = span_lines(&outline)
         .into_iter()
-        .filter(|l| l.contains("urn:test:cached"))
+        .filter(|l| l.contains("depth 1: urn:test:cached"))
         .collect();
     assert_eq!(cached.len(), 2, "{outline}");
     assert!(
-        cached.iter().any(|l| l.ends_with(", cached")),
+        cached.iter().any(|l| l.contains(", cached")),
         "the second read is a cache hit: {outline}"
     );
     assert!(
@@ -625,15 +625,17 @@ fn a_full_recorder_drops_whole_oldest_traces_and_says_how_many() {
     );
 }
 
-/// Review A6: spans finish leaf first, so the bound keeps leaves; the words
-/// say the root was not recorded and an orphan's depth is unknown.
+/// Spans finish leaf first, so the bound is held to the OUTER spans: the root
+/// stays, the innermost span is left out, and the words say how many.
 #[test]
-fn a_trace_past_its_bound_says_so_and_states_unknown_depths() {
+fn a_trace_past_its_bound_keeps_its_root_and_says_how_many_were_left_out() {
     let recorder = Arc::new(TraceRecorder::bounded(seed(2), 4, 3, 1 << 20));
     let kernel = kernel(recorder.clone());
     let id = record_of(&recorder, &kernel, "urn:test:chain:3", &Capability::root());
     let trace = recorder.get(&id, &Capability::root()).unwrap();
     assert!(trace.incomplete.is_some());
+    assert_eq!(trace.spans.len(), 3);
+    assert_eq!(trace.spans_past_bound, 1);
     let outline = trace.outline(&Capability::root());
     assert!(
         outline.contains(
@@ -641,14 +643,11 @@ fn a_trace_past_its_bound_says_so_and_states_unknown_depths() {
         ),
         "{outline}"
     );
-    assert!(outline.contains("root not recorded"), "{outline}");
-    assert!(
-        outline.contains("depth unknown (its parent, span 0, was not recorded)"),
-        "{outline}"
-    );
-    assert!(!outline.contains("depth 0:"), "{outline}");
+    assert!(!outline.contains("root not recorded"), "{outline}");
+    assert!(outline.contains("depth 0: urn:test:chain:3"), "{outline}");
+    assert!(!outline.contains("depth unknown"), "{outline}");
     let set = read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
-    assert!(set.contains("root not recorded"), "{set}");
+    assert!(!set.contains("root not recorded"), "{set}");
 }
 
 #[test]
@@ -704,7 +703,7 @@ fn an_endpoints_notes_neither_mask_nor_displace_the_kernels() {
     assert_eq!(spans.len(), 1, "one span, one line: {outline}");
     assert!(spans[0].contains("uncached (declared)"), "{outline}");
     assert!(
-        spans[0].contains("2 earlier notes not kept: over the bound of 16"),
+        spans[0].contains("3 earlier notes not kept: over the bound of 16"),
         "{outline}"
     );
     assert!(
@@ -1253,6 +1252,9 @@ fn a_trace_is_read_back_from_the_log_on_disk() {
     let second = Arc::new(TraceRecorder::new(seed(99)).with_log(handle.clone()));
     let k2 = self::kernel(second.clone());
     let iri = format!("urn:log:trace:id:{id}");
+    // The log on disk is read for a reader of every trace; the owner is then
+    // served the kept scan.
+    read(&k2, "urn:log:trace", None, &Capability::root()).unwrap();
     let outline = read(&k2, &iri, None, &alice).expect("the owner reads it back");
     assert!(
         outline.contains("read back from the log on disk"),
@@ -1349,6 +1351,7 @@ fn a_note_under_a_log_column_cannot_change_owner_or_trace_on_read_back() {
 
     let second = Arc::new(TraceRecorder::new(seed(99)).with_log(handle.clone()));
     let k2 = self::kernel(second.clone());
+    read(&k2, "urn:log:trace", None, &Capability::root()).unwrap();
     let disk = |id: &str, who: &Capability| {
         read(
             &k2,
@@ -1641,28 +1644,37 @@ fn a_hostile_trace_id_on_disk_is_printed_escaped() {
 }
 
 /// Notes `verb` and `depends-on` whose values carry U+202E and a newline.
-struct Noted;
-
-#[async_trait]
-impl Endpoint for Noted {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        inv.trace_note("verb", "sink\u{202e}evil\nspan 9 forged");
-        inv.trace_note("depends-on", "urn:test:dep\u{202e}x\nforged");
-        inv.trace_note("depends-on", "urn:test:plain");
-        Ok(text("noted"))
-    }
-}
-
 /// `verb` and `depends-on` notes read as the span's verb and links; a value
 /// with U+202E is an escaped literal in Turtle, never a raw character, and no
 /// face carries it raw.
 #[test]
 fn verb_and_depends_on_notes_are_escaped_where_they_hold_a_hostile_value() {
     let recorder = recorder();
-    let space = trace_space(recorder.clone()).bind(Exact::new("urn:test:noted"), Noted);
-    let kernel = Arc::new(Kernel::new(Arc::new(space)).with_clock(Arc::new(Fixed(1_000))));
-    recorder.attach(&kernel);
-    let id = record_of(&recorder, &kernel, "urn:test:noted", &Capability::root());
+    // Core reserves `verb` and `depends-on` for the kernel, so an endpoint cannot
+    // write them; a hostile value reaches the recorder from a peer's stitched
+    // subtree, here an event built by hand.
+    let kernel = kernel(recorder.clone());
+    let event = ikigai_core::TraceEvent {
+        target: "urn:test:noted".to_string(),
+        thread: String::new(),
+        started: Some(ikigai_core::Time::from_millis(1_000)),
+        ended: Some(ikigai_core::Time::from_millis(1_000)),
+        cache_hit: false,
+        span: 0,
+        parent: None,
+        capability: None,
+        notes: vec![
+            ("verb".into(), "sink\u{202e}evil\nspan 9 forged".into()),
+            ("depends-on".into(), "urn:test:dep\u{202e}x\nforged".into()),
+            ("depends-on".into(), "urn:test:plain".into()),
+        ],
+    };
+    let id = "feedfeedfeedfeedfeedfeedfeedfeed".to_string();
+    recorder.insert(ikigai_log::trace::RecordedTrace::new(
+        id.clone(),
+        None,
+        vec![ikigai_log::trace::RecordedSpan::from_event(&event)],
+    ));
     let iri = format!("urn:log:trace:id:{id}");
     for face in [None, Some("text/turtle"), Some("application/json")] {
         let body = read(&kernel, &iri, face, &Capability::root()).unwrap();

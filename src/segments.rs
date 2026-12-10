@@ -116,7 +116,7 @@ const SEGMENT_BINDING: &str = "segment";
 
 #[cfg(not(target_family = "wasm"))]
 /// The suffix a segment file carries.
-const SEGMENT_EXTENSION: &str = "log";
+pub(crate) const SEGMENT_EXTENSION: &str = "log";
 
 /// How much of a segment file the listing reads to find its `@name`. The header
 /// is a handful of short lines; reading a day of `trace` to list it would make

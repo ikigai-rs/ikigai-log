@@ -8,11 +8,15 @@
 
 use ikigai_log::{to_turtle, traces_in_segments, verify_segment, Options, Vocabulary};
 
-const OLDER: [(&str, &str); 3] = [
+const OLDER: [(&str, &str); 4] = [
     ("0.9.2", include_str!("fixtures/older/segment-0.9.2.log")),
     ("0.12.0", include_str!("fixtures/older/segment-0.12.0.log")),
     ("0.15.1", include_str!("fixtures/older/segment-0.15.1.log")),
+    ("0.16.0", include_str!("fixtures/older/segment-0.16.0.log")),
 ];
+/// A segment written by this release (0.16.1), and what 0.16.0 does with it.
+const NEW_0161: &str = include_str!("fixtures/older/segment-0.16.1.log");
+const READERS_0161: &str = include_str!("fixtures/older/older-readers-of-0.16.1.txt");
 const NEW: &str = include_str!("fixtures/older/segment-0.15.2.log");
 const READERS: &str = include_str!("fixtures/older/older-readers-of-0.15.2.txt");
 
@@ -57,4 +61,21 @@ fn an_older_reader_verifies_the_new_segment_and_keeps_trace_as_an_undeclared_key
         assert!(section.contains("transrept ok"), "{section}");
         assert!(section.contains("log:undeclaredKey \"trace\""), "{section}");
     }
+}
+
+#[test]
+fn the_released_0_16_0_verifies_and_reads_this_releases_segment() {
+    let vocab = Vocabulary::builtin();
+    let report = verify_segment(NEW_0161, vocab, None);
+    assert!(report.ok(), "{}", report.render_findings());
+    let traces = traces_in_segments([NEW_0161], None);
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].outcome, "ok");
+    // What 0.16.0, run over it, did: verified, read it, kept `trace=` undeclared.
+    assert!(READERS_0161.contains("verify ok: true"), "{READERS_0161}");
+    assert!(READERS_0161.contains("transrept ok"), "{READERS_0161}");
+    assert!(
+        READERS_0161.contains("log:undeclaredKey \"trace\""),
+        "{READERS_0161}"
+    );
 }

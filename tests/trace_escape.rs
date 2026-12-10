@@ -6,10 +6,8 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use ikigai_core::{
-    ArgRef, Capability, Clock, Endpoint, Exact, Invocation, Iri, Kernel, Representation, Request,
-    Result, Time, Verb,
-};
+use ikigai_core::{ArgRef, Capability, Clock, Iri, Kernel, Request, Time, Verb};
+use ikigai_log::trace::{RecordedSpan, RecordedTrace};
 use ikigai_log::{trace_space, TraceRecorder};
 use oxrdfio::{RdfFormat, RdfParser};
 
@@ -27,23 +25,6 @@ impl Clock for Fixed {
     }
 }
 
-/// Notes a `depends-on` under the `log:` namespace for each hidden character,
-/// and a `verb` holding one.
-struct Hostile;
-#[async_trait::async_trait]
-impl Endpoint for Hostile {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        for c in HIDDEN {
-            inv.trace_note("depends-on", format!("https://ikigai-rs.dev/ns/log#a{c}b"));
-        }
-        inv.trace_note("verb", "so\u{200d}urce\u{80}");
-        Ok(Representation::new(
-            ikigai_core::ReprType::new("text/plain"),
-            b"x".to_vec(),
-        ))
-    }
-}
-
 fn read(kernel: &Kernel, iri: &str, face: Option<&str>) -> String {
     let mut r = Request::new(Verb::Source, Iri::parse(iri).unwrap());
     if let Some(face) = face {
@@ -53,94 +34,53 @@ fn read(kernel: &Kernel, iri: &str, face: Option<&str>) -> String {
     String::from_utf8(a.bytes.to_vec()).unwrap()
 }
 
-fn setup(target: &str) -> (Arc<Kernel>, String) {
+/// A trace of spans `(span, parent, target, notes)` handed to the recorder as
+/// a peer's subtree would be: core reserves `verb` and `depends-on` for the
+/// kernel, so an endpoint cannot write the hostile values these tests need.
+type SpanSpec = (u64, Option<u64>, String, Vec<(String, String)>);
+
+fn inserted(spans: Vec<SpanSpec>) -> (Arc<Kernel>, String) {
     let recorder = Arc::new(TraceRecorder::new([1; 32]));
-    let space = trace_space(recorder.clone()).bind(Exact::new(target), Hostile);
-    let kernel = Arc::new(Kernel::new(Arc::new(space)).with_clock(Arc::new(Fixed(1_000))));
+    let kernel = Arc::new(
+        Kernel::new(Arc::new(trace_space(recorder.clone()))).with_clock(Arc::new(Fixed(1_000))),
+    );
     recorder.attach(&kernel);
-    let (id, _) = block_on(recorder.record(
-        &kernel,
-        Request::new(Verb::Source, Iri::parse(target).unwrap()),
-        &Capability::root(),
-        None,
-    ));
+    let spans = spans
+        .into_iter()
+        .map(|(span, parent, target, notes)| {
+            RecordedSpan::from_event(&ikigai_core::TraceEvent {
+                target,
+                thread: String::new(),
+                started: Some(ikigai_core::Time::from_millis(1_000)),
+                ended: Some(ikigai_core::Time::from_millis(1_000)),
+                cache_hit: false,
+                span,
+                parent,
+                capability: None,
+                notes,
+            })
+        })
+        .collect();
+    let id = "0123456789abcdef0123456789abcdef".to_string();
+    recorder.insert(RecordedTrace::new(id.clone(), None, spans));
     (kernel, id)
+}
+
+fn note(k: &str, v: impl Into<String>) -> (String, String) {
+    (k.to_string(), v.into())
+}
+
+fn setup(target: &str) -> (Arc<Kernel>, String) {
+    let mut notes: Vec<_> = HIDDEN
+        .iter()
+        .map(|c| note("depends-on", format!("https://ikigai-rs.dev/ns/log#a{c}b")))
+        .collect();
+    notes.push(note("verb", "so\u{200d}urce\u{80}"));
+    inserted(vec![(0, None, target.to_string(), notes)])
 }
 
 fn raw(face: &str) -> Option<char> {
     face.chars().find(|c| ikigai_log::is_hidden_char(*c))
-}
-
-/// One child span per hidden character, so each one's note is carried (a span
-/// keeps its last 16 notes, and 22 on one span would drop the first six).
-struct Spread;
-#[async_trait::async_trait]
-impl Endpoint for Spread {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        for i in 0..HIDDEN.len() {
-            inv.issue(Request::new(
-                Verb::Source,
-                Iri::parse(format!("urn:test:one:{i}")).unwrap(),
-            ))
-            .await?;
-        }
-        Ok(Representation::new(
-            ikigai_core::ReprType::new("text/plain"),
-            b"x".to_vec(),
-        ))
-    }
-}
-
-/// Notes a `depends-on` under the `log:` namespace for ONE hidden character.
-struct One(char);
-#[async_trait::async_trait]
-impl Endpoint for One {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        inv.trace_note(
-            "depends-on",
-            format!("https://ikigai-rs.dev/ns/log#a{}b", self.0),
-        );
-        Ok(Representation::new(
-            ikigai_core::ReprType::new("text/plain"),
-            b"x".to_vec(),
-        ))
-    }
-}
-
-/// Notes what the endpoint was built with, in order.
-struct Notes(Vec<(&'static str, String)>);
-#[async_trait::async_trait]
-impl Endpoint for Notes {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        for (k, v) in &self.0 {
-            inv.trace_note(*k, v.clone());
-        }
-        Ok(Representation::new(
-            ikigai_core::ReprType::new("text/plain"),
-            b"x".to_vec(),
-        ))
-    }
-}
-
-fn record_with<E: Endpoint + 'static>(
-    target: &str,
-    endpoint: E,
-    more: Vec<(String, One)>,
-) -> (Arc<Kernel>, String) {
-    let recorder = Arc::new(TraceRecorder::new([1; 32]));
-    let mut space = trace_space(recorder.clone()).bind(Exact::new(target), endpoint);
-    for (iri, one) in more {
-        space = space.bind(Exact::new(&iri), one);
-    }
-    let kernel = Arc::new(Kernel::new(Arc::new(space)).with_clock(Arc::new(Fixed(1_000))));
-    recorder.attach(&kernel);
-    let (id, _) = block_on(recorder.record(
-        &kernel,
-        Request::new(Verb::Source, Iri::parse(target).unwrap()),
-        &Capability::root(),
-        None,
-    ));
-    (kernel, id)
 }
 
 /// Every triple of the trace's Turtle, which must parse.
@@ -175,12 +115,19 @@ fn links(triples: &[(String, String, oxrdf::Term)]) -> Vec<String> {
 /// escaped. Fails if such an IRI is written as a prefixed name again.
 #[test]
 fn every_hidden_class_in_a_log_namespace_iri_parses_back_escaped() {
-    let more = HIDDEN
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (format!("urn:test:one:{i}"), One(*c)))
-        .collect();
-    let (kernel, id) = record_with("urn:test:spread", Spread, more);
+    let mut spans = vec![(0, None, "urn:test:spread".to_string(), Vec::new())];
+    for (i, c) in HIDDEN.iter().enumerate() {
+        spans.push((
+            i as u64 + 1,
+            Some(0),
+            format!("urn:test:one:{i}"),
+            vec![note(
+                "depends-on",
+                format!("https://ikigai-rs.dev/ns/log#a{c}b"),
+            )],
+        ));
+    }
+    let (kernel, id) = inserted(spans);
     let links = links(&triples(&kernel, &id));
     for c in HIDDEN {
         let want = format!("https://ikigai-rs.dev/ns/log#a{c}b");
@@ -205,11 +152,15 @@ fn every_hidden_class_in_a_log_namespace_iri_parses_back_escaped() {
 fn a_note_naming_a_stand_in_is_not_rewritten() {
     let hidden = "https://ikigai-rs.dev/ns/log#a\u{200d}b".to_string();
     let verb = "see <urn:x-hidden-iri:0> here".to_string();
-    let (kernel, id) = record_with(
-        "urn:test:collide",
-        Notes(vec![("depends-on", hidden.clone()), ("verb", verb.clone())]),
-        Vec::new(),
-    );
+    let (kernel, id) = inserted(vec![(
+        0,
+        None,
+        "urn:test:collide".to_string(),
+        vec![
+            note("depends-on", hidden.clone()),
+            note("verb", verb.clone()),
+        ],
+    )]);
     let all = triples(&kernel, &id);
     let verbs: Vec<_> = all
         .iter()
@@ -229,14 +180,15 @@ fn a_note_naming_a_stand_in_is_not_rewritten() {
 #[test]
 fn a_link_naming_a_stand_in_is_not_rewritten() {
     let hidden = "https://ikigai-rs.dev/ns/log#a\u{200d}b".to_string();
-    let (kernel, id) = record_with(
-        "urn:test:collide",
-        Notes(vec![
-            ("depends-on", hidden.clone()),
-            ("depends-on", "urn:x-hidden-iri:0".to_string()),
-        ]),
-        Vec::new(),
-    );
+    let (kernel, id) = inserted(vec![(
+        0,
+        None,
+        "urn:test:collide".to_string(),
+        vec![
+            note("depends-on", hidden.clone()),
+            note("depends-on", "urn:x-hidden-iri:0"),
+        ],
+    )]);
     let links = links(&triples(&kernel, &id));
     assert!(links.contains(&hidden), "{links:?}");
     assert!(

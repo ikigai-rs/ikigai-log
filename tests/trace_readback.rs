@@ -184,6 +184,14 @@ fn reader_of(
     (recorder, kernel)
 }
 
+/// A reader over the log on disk whose recorder holds a trace to `spans` and
+/// `bytes`, as a restart under a smaller bound would.
+fn reader_bounded(dir: &std::path::Path, spans: usize, bytes: usize) -> Arc<Kernel> {
+    let handle = open_log(dir, 900_000);
+    let recorder = Arc::new(TraceRecorder::bounded([201; 32], 8, spans, bytes).with_log(handle));
+    kernel(recorder)
+}
+
 /// Each segment written by `record_to_log` into its own directory, copied into
 /// `into`: two traces, two segments.
 fn two_segments(into: &Scratch) -> (String, String) {
@@ -405,6 +413,8 @@ fn a_recording_through_the_sink_reaches_the_log() {
         "{written}"
     );
     let (_, kernel) = reader_of(&dir.0, None);
+    // The log is read for a reader of every trace; alice is then served the scan.
+    read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
     let outline = read(&kernel, &format!("urn:log:trace:id:{id}"), None, &alice)
         .expect("alice reads her Sink recording back from the log");
     assert!(
@@ -592,9 +602,10 @@ impl Endpoint for Wide {
     }
 }
 
-/// The span bound holds for what is written: a recorder bounded to 4 spans
-/// over a target with 51 keys keeps 4 in memory AND writes 4 lines, and a
-/// default recorder over the log after a restart reads the same 4.
+/// The span bound is on the recording only: a recorder bounded to 4 spans over
+/// a target with 51 spans keeps 4 in memory, root first among them, and the
+/// host's log stays whole with all 51 lines. A default recorder over the log
+/// after a restart reads the same 4, held to its own bound the same way.
 #[test]
 fn the_span_bound_holds_for_the_lines_written() {
     let dir = Scratch::new("bound-written");
@@ -622,8 +633,8 @@ fn the_span_bound_holds_for_the_lines_written() {
         .lines()
         .filter(|l| l.ends_with(&format!(" trace={id}")))
         .count();
-    assert_eq!(lines, 4, "{written}");
-    let (_, fresh) = reader_of(&dir.0, None);
+    assert_eq!(lines, 51, "the host's log is never shortened: {written}");
+    let fresh = reader_bounded(&dir.0, 4, 1 << 20);
     let back = read(
         &fresh,
         &format!("urn:log:trace:id:{id}"),
@@ -632,25 +643,27 @@ fn the_span_bound_holds_for_the_lines_written() {
     )
     .unwrap();
     assert!(back.contains("4 spans shown"), "{back}");
-    // Read back without its root, it says so in all three faces.
+    // Memory and read-back keep the same spans: which ones, at which depth.
+    let shape = |outline: &str| -> Vec<String> {
+        outline
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("span "))
+            .map(|l| l.split(", ").next().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(shape(&memory), shape(&back), "{memory}\n{back}");
+    // Read back, the root is there and the spans left out are said in words.
     let root = Capability::root();
     let iri = format!("urn:log:trace:id:{id}");
-    let words = "the root span was not read back from the log";
-    assert!(back.contains(words), "{back}");
-    assert!(back.contains("outcome unknown"), "{back}");
-    let turtle = read(&fresh, &iri, Some("text/turtle"), &root).unwrap();
-    assert!(turtle.contains(words), "{turtle}");
-    assert!(turtle.contains("log:incomplete true"), "{turtle}");
-    let json = read(&fresh, &iri, Some("application/json"), &root).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(back.contains("depth 0: urn:test:wide"), "{back}");
+    assert!(!back.contains("root span was not read back"), "{back}");
     assert!(
-        json["leftOut"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap().contains(words)),
-        "{json}"
+        back.contains("reached its bound") && back.contains("were not recorded"),
+        "{back}"
     );
+    let turtle = read(&fresh, &iri, Some("text/turtle"), &root).unwrap();
+    assert!(turtle.contains("log:incomplete true"), "{turtle}");
     let [_, json, _, _, set] = faces(&fresh, &id);
     assert_json_says_incomplete(&json, &set, &id);
 }
@@ -690,7 +703,10 @@ fn a_not_found_answer_does_not_say_whether_the_id_exists() {
     let theirs = not_found_for(&kernel, &held, &bob);
     let unknown = not_found_for(&kernel, "no-such-id", &bob);
     assert_eq!(theirs, unknown);
-    assert!(theirs.contains("the log was not read whole"), "{theirs}");
+    assert!(
+        theirs.contains("the log on disk was not read for you"),
+        "{theirs}"
+    );
     // Alice reads hers.
     assert!(read(&kernel, &format!("urn:log:trace:id:{held}"), None, &alice).is_ok());
 
@@ -702,6 +718,8 @@ fn a_not_found_answer_does_not_say_whether_the_id_exists() {
     text.push_str("not an entry at all trace=carried-id\nnot an entry either trace=carried-id\n");
     std::fs::write(&path, text).unwrap();
     let (_, kernel) = reader_of(&dir.0, None);
+    // bob cannot make the host read the log; a reader of every trace does, once.
+    read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
     let carried = not_found_for(&kernel, "carried-id", &bob);
     let unknown = not_found_for(&kernel, "unknown-id", &bob);
     let theirs = not_found_for(&kernel, &id, &bob);
@@ -872,10 +890,9 @@ fn an_unparsable_trace_line_is_counted_and_said() {
         &Capability::root(),
     )
     .unwrap();
-    // A found read parses only the lines of its id: its page counts the one
-    // unparsable line holding that id, not the other id's.
+    // One scan serves every read: the page counts the whole log's unparsable lines.
     assert!(
-        outline.contains("1 line carrying a trace id did not parse and was left out"),
+        outline.contains("2 lines carrying a trace id did not parse and were left out"),
         "{outline}"
     );
 }
@@ -956,10 +973,10 @@ fn a_partition_carries_the_scan_words() {
     }
 }
 
-/// The byte bound read back after a restart says it too: no root, outcome
-/// unknown, `leftOut` and `log:incomplete true`.
+/// The byte bound read back after a restart says it too: the root stays,
+/// the spans left out are said, `leftOut` and `log:incomplete true`.
 #[test]
-fn the_byte_bound_read_back_says_the_root_is_missing() {
+fn the_byte_bound_read_back_keeps_the_root_and_says_what_was_left_out() {
     let dir = Scratch::new("bound-bytes");
     let handle = open_log_at(&dir.0, 1_000, "trace");
     let recorder =
@@ -972,16 +989,18 @@ fn the_byte_bound_read_back_says_the_root_is_missing() {
     let answer = answer_of(&kernel, sink("urn:test:wide"), &Capability::root());
     let id = answer.lines().next().unwrap().to_string();
     handle.close(Timestamp::from_millis(3_000)).unwrap();
-    let (_, fresh) = reader_of(&dir.0, None);
+    let fresh = reader_bounded(&dir.0, 1000, 1500);
     let [outline, json, turtle, _, _] = faces(&fresh, &id);
-    let words = "the root span was not read back from the log";
     assert!(
-        outline.contains(words) && outline.contains("outcome unknown"),
+        outline.contains("depth 0: urn:test:wide") && outline.contains("outcome ok"),
         "{outline}"
     );
-    assert!(turtle.contains(words), "{turtle}");
+    assert!(
+        !outline.contains("root span was not read back"),
+        "{outline}"
+    );
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert!(!json["leftOut"].as_array().unwrap().is_empty(), "{json}");
+    assert!(json["incomplete"].is_string(), "{json}");
     assert!(turtle.contains("log:incomplete true"), "{turtle}");
     let [_, json, _, _, set] = faces(&fresh, &id);
     assert_json_says_incomplete(&json, &set, &id);
@@ -1005,4 +1024,94 @@ fn the_diff_not_found_carries_the_scan_words() {
     assert!(error.to_string().contains("1 torn line"), "{error}");
     let own = not_found_for(&kernel, "nope", &Capability::root());
     assert!(own.contains("1 torn line"), "{own}");
+}
+
+/// A caller with no scopes cannot make the host read the log: it is told the
+/// log was not read for it. A reader of every trace makes the one scan, which
+/// is then kept for everyone until the set of segment files changes, and a new
+/// segment is seen by the next read.
+#[test]
+fn a_scopeless_caller_causes_no_scan_and_a_new_segment_cuts_the_kept_one() {
+    let dir = Scratch::new("scan-cache");
+    let first = record_to_log(&dir.0, 1_000, 1, &Capability::root());
+    let (_, kernel) = reader_of(&dir.0, None);
+    let nobody = Capability::scoped(["urn:cap:test:any"])
+        .with_principal("urn:agent:nobody")
+        .unwrap();
+    let said = "the log on disk was not read for you";
+    for face in [None, Some("application/json")] {
+        let set = read(&kernel, "urn:log:trace", face, &nobody).unwrap();
+        assert!(set.contains(said), "{set}");
+    }
+    let miss = not_found_for(&kernel, &first, &nobody);
+    assert!(miss.contains(said), "{miss}");
+    // A reader of every trace scans once; the scopeless caller is then served
+    // the kept scan (a cache hit), and is told nothing is unread.
+    let set = read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
+    assert!(set.contains("1 trace you may read"), "{set}");
+    let set = read(&kernel, "urn:log:trace", None, &nobody).unwrap();
+    assert!(!set.contains(said), "{set}");
+    // A new segment cuts the kept scan: the next read sees both traces.
+    let other = Scratch::new("scan-cache-other");
+    let second = record_to_log(&other.0, 5_000, 2, &Capability::root());
+    std::fs::copy(&other.segments()[0], dir.0.join("99-new.log")).unwrap();
+    let set = read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
+    assert!(set.contains("2 traces you may read"), "{set}");
+    assert!(set.contains(&second), "{set}");
+}
+
+/// A torn last line is said only of the traces that have a line in the torn
+/// segment; a trace in another segment stays complete.
+#[test]
+fn a_torn_line_is_said_only_of_the_traces_in_its_segment() {
+    let dir = Scratch::new("torn-scoped");
+    let (first, second) = two_segments(&dir);
+    let path = dir.segments()[0].clone();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("2026-12-06T00:00:00.000Z log:Resolution urn:test:leaf trace=cut");
+    std::fs::write(&path, text).unwrap();
+    let (_, kernel) = reader_of(&dir.0, None);
+    let root = Capability::root();
+    let torn = read(&kernel, &format!("urn:log:trace:id:{first}"), None, &root).unwrap();
+    assert!(torn.contains("1 torn line"), "{torn}");
+    let whole = read(&kernel, &format!("urn:log:trace:id:{second}"), None, &root).unwrap();
+    assert!(!whole.contains("torn"), "{whole}");
+    assert!(!whole.contains("incomplete"), "{whole}");
+    let json = read(
+        &kernel,
+        &format!("urn:log:trace:id:{second}"),
+        Some("application/json"),
+        &root,
+    )
+    .unwrap();
+    assert!(json.contains("\"incomplete\":null"), "{json}");
+    // The set still says the log has a torn line.
+    let set = read(&kernel, "urn:log:trace", None, &root).unwrap();
+    assert!(set.contains("1 torn line"), "{set}");
+}
+
+/// A span that ran under no scope at all is for the root alone, in memory as
+/// on read-back.
+#[test]
+fn a_span_under_zero_scopes_is_for_the_root_alone_in_memory_and_on_disk() {
+    let event = TraceEvent {
+        target: "urn:test:bare".to_string(),
+        thread: String::new(),
+        started: None,
+        ended: None,
+        cache_hit: false,
+        span: 0,
+        parent: None,
+        capability: Some(Vec::new()),
+        notes: Vec::new(),
+    };
+    let span = RecordedSpan::from_event(&event);
+    let reader = Capability::scoped(["urn:cap:test:any"]);
+    assert!(!span.readable_by(&reader));
+    assert!(span.readable_by(&Capability::root()));
+    // Read back, a line with no `cap=` is the same: root alone.
+    let mut on_disk = span.clone();
+    on_disk.capability = None;
+    assert!(!on_disk.readable_by(&reader));
+    assert!(on_disk.readable_by(&Capability::root()));
 }

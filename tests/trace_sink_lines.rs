@@ -233,29 +233,31 @@ fn a_recording_hides_no_denial_the_host_log_would_hold() {
     assert_eq!(count(true), 1);
 }
 
-/// Past the span bound the denial is still written; the others are not.
+/// The bound is on the recording only: past it every line is still written,
+/// the denial once, and the answer says nothing of lines past a bound.
 #[test]
-fn a_denial_past_the_span_bound_is_written() {
-    let dir = Scratch::new("past");
-    let handle = open(&dir, Some("trace"));
-    let recorder =
-        Arc::new(TraceRecorder::bounded([2; 32], 8, 3, 1 << 20).with_log(handle.clone()));
-    let kernel = kernel(recorder, handle.clone(), None);
-    let said = answer(&kernel, sink("urn:test:asks-many"), &lacking());
-    let id = said.lines().next().unwrap().to_string();
-    handle.close(Timestamp::from_millis(3_000)).unwrap();
-    let lines = traced(&dir, &id);
-    let denials = lines
-        .iter()
-        .filter(|l| l.contains("log:CapabilityDenied"))
-        .count();
-    assert_eq!(denials, 1, "{lines:?}");
-    assert_eq!(
-        lines.len(),
-        4,
-        "3 kept + the denial past the bound: {lines:?}"
-    );
-    assert!(said.contains("past the bound written"), "{said}");
+fn the_host_log_stays_whole_past_the_span_bound() {
+    let count = |bound: usize| {
+        let dir = Scratch::new(&format!("past-{bound}"));
+        let handle = open(&dir, Some("trace"));
+        let recorder =
+            Arc::new(TraceRecorder::bounded([2; 32], 8, bound, 1 << 20).with_log(handle.clone()));
+        let kernel = kernel(recorder, handle.clone(), None);
+        let said = answer(&kernel, sink("urn:test:asks-many"), &lacking());
+        let id = said.lines().next().unwrap().to_string();
+        handle.close(Timestamp::from_millis(3_000)).unwrap();
+        let lines = traced(&dir, &id);
+        let denials = lines
+            .iter()
+            .filter(|l| l.contains("log:CapabilityDenied"))
+            .count();
+        assert_eq!(denials, 1, "{lines:?}");
+        assert!(!said.contains("past the bound"), "{said}");
+        lines.len()
+    };
+    let bounded = count(3);
+    assert!(bounded > 4, "{bounded}");
+    assert_eq!(bounded, count(1024), "a bound of 3 shortened the log");
 }
 
 /// Level debug, no cache hit: nothing is said about cache hits, and every
@@ -289,7 +291,7 @@ fn a_cache_hit_not_written_is_said_and_the_lines_are_counted() {
         said.contains("1 cache hit was not written to the log: the log's level is below trace"),
         "{said}"
     );
-    assert!(said.contains("3 of 4 kept spans written"), "{said}");
+    assert!(said.contains("3 of 4 spans written"), "{said}");
     assert_eq!(traced(&dir, &id).len(), 3, "{:?}", dir.lines());
 }
 
@@ -303,7 +305,7 @@ fn a_write_that_stops_midway_is_said_with_its_count() {
     let said = answer(&kernel, sink("urn:test:closer"), &Capability::root());
     let id = said.lines().next().unwrap().to_string();
     assert!(said.contains("closed while the target ran"), "{said}");
-    assert!(said.contains("1 of 3 kept spans written"), "{said}");
+    assert!(said.contains("1 of 3 spans written"), "{said}");
     assert_eq!(traced(&dir, &id).len(), 1, "{:?}", dir.lines());
     let _ = Mutex::new(());
 }

@@ -459,7 +459,10 @@ impl RecordedSpan {
         }
         let held = reader.scopes();
         match &self.capability {
+            // A span that ran under no scope at all, like the root's own, is for
+            // the root alone, in memory and read back from the log alike.
             None => false,
+            Some(scopes) if scopes.is_empty() => false,
             Some(scopes) => scopes.iter().all(|s| {
                 reader.allows(s) || (is_deny_scope(s) && held.is_some_and(|h| h.contains(s)))
             }),
@@ -540,6 +543,9 @@ pub struct LogScan {
     /// Segment files cut inside their header (a crash, or a read while the
     /// file is being made): there is no trace to read from them.
     pub headers_cut: usize,
+    /// The log on disk was not read for this caller: reading it needs
+    /// `urn:cap:log:trace:read`, and no current scan was kept.
+    pub not_read_for_caller: bool,
     /// The total bound in force for this scan, in bytes; 0 when no scan was
     /// made (the 64 MiB constant is then the one said).
     pub scan_bound: usize,
@@ -554,11 +560,18 @@ impl LogScan {
             && self.lines_unreadable == 0
             && self.lines_torn == 0
             && self.headers_cut == 0
+            && !self.not_read_for_caller
     }
 
     /// One sentence per thing not read; empty when the log was read whole.
     pub fn words(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.not_read_for_caller {
+            out.push(
+                "the log on disk was not read for you: reading it needs urn:cap:log:trace:read"
+                    .to_string(),
+            );
+        }
         if self.segments_past_scan_bound > 0 {
             out.push(format!(
                 "the log was not read whole: the read-back stops at {} bytes of segments, and \
@@ -1253,12 +1266,73 @@ fn escape_hidden(document: &str) -> String {
 /// Sync` so a host serving on spawned tasks can hold the recording future.
 pub type Forward = dyn Fn(&str) -> Arc<dyn Tracer> + Send + Sync;
 
+/// The spans of one recording held under the span and byte bounds, keeping the
+/// OUTER spans: events arrive as spans finish, children before their parent, so
+/// the root arrives last. Each span carries its height (0 for a leaf, else one
+/// more than its tallest child) and, when the bound is reached, the span with
+/// the least height is the one left out: the root, which is always the tallest,
+/// is never the one. What was left out is counted, never silent.
 #[derive(Default)]
-struct Collected {
-    spans: Vec<RecordedSpan>,
+struct Outer {
+    entries: Vec<(RecordedSpan, u32)>,
     bytes: usize,
+    /// The tallest child seen so far of a parent that has not arrived yet.
+    child_height: std::collections::HashMap<u64, u32>,
     past: u64,
     stopped: Option<TraceBound>,
+}
+
+impl Outer {
+    fn push(&mut self, span: RecordedSpan, max_spans: usize, max_bytes: usize) {
+        let height = self.child_height.remove(&span.span).map_or(0, |h| h + 1);
+        if let Some(parent) = span.parent {
+            let tallest = self.child_height.entry(parent).or_insert(0);
+            *tallest = (*tallest).max(height);
+        }
+        let bytes = span.accounted_bytes();
+        loop {
+            let by_spans = self.entries.len() >= max_spans;
+            let by_bytes = self.bytes + bytes > max_bytes;
+            if !by_spans && !by_bytes {
+                break;
+            }
+            let bound = if by_spans {
+                TraceBound::Spans(max_spans)
+            } else {
+                TraceBound::Bytes(max_bytes)
+            };
+            self.stopped.get_or_insert(bound);
+            // The least height; among equals the latest to arrive.
+            let lowest = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(i, (_, h))| (*h, std::cmp::Reverse(*i)))
+                .map(|(i, (_, h))| (i, *h));
+            match lowest {
+                Some((i, h)) if height > h => {
+                    let (gone, _) = self.entries.remove(i);
+                    self.bytes -= gone.accounted_bytes();
+                    self.past += 1;
+                }
+                _ => {
+                    self.past += 1;
+                    return;
+                }
+            }
+        }
+        self.bytes += bytes;
+        self.entries.push((span, height));
+    }
+
+    fn into_spans(self) -> Vec<RecordedSpan> {
+        self.entries.into_iter().map(|(s, _)| s).collect()
+    }
+}
+
+#[derive(Default)]
+struct Collected {
+    outer: Outer,
     lines: Lines,
 }
 
@@ -1267,18 +1341,16 @@ struct Collected {
 /// (a segment open and its level including the class).
 #[derive(Default, Clone, Debug)]
 pub struct Lines {
-    /// Spans kept in the trace.
-    pub kept: usize,
-    /// Kept spans whose line was written.
+    /// Spans the run produced, every one forwarded to the log whether or not
+    /// the recording kept it: the recording's bound never shortens the log.
+    pub spans: usize,
+    /// Spans whose line was written.
     pub written: usize,
-    /// Lines written for a span past the bound: a class that lands at every
-    /// level (a capability denial) is written whatever the bound.
-    pub written_past_bound: usize,
-    /// Kept spans not written because the log's level excluded a resolution.
+    /// Spans not written because the log's level excluded a resolution.
     pub below_debug: usize,
-    /// Kept cache hits not written because the log's level is below trace.
+    /// Cache hits not written because the log's level is below trace.
     pub below_trace: usize,
-    /// Kept spans not written because the log was closed meanwhile.
+    /// Spans not written because the log was closed meanwhile.
     pub closed: usize,
 }
 
@@ -1293,56 +1365,35 @@ struct Collector {
 }
 
 impl Tracer for Collector {
+    fn wants_dependencies(&self) -> bool {
+        true
+    }
+
     fn record(&self, event: TraceEvent) {
-        // Forward only what is kept, so the log and memory agree on the bound:
-        // except a line of a class that lands at every level, which is
-        // written whatever the bound (a denial is never hidden by a recording).
+        // Every event is forwarded: the bound is on the recording only, and the
+        // host's log stays whole.
         let class = class_for(&event);
-        let always = crate::Vocabulary::shared_builtin().emits(class, -1);
-        let mut counted = None;
-        let kept = if let Ok(mut state) = self.state.lock() {
-            let kept = if state.stopped.is_some() {
-                state.past += 1;
-                false
-            } else {
-                let span = RecordedSpan::from_event(&event);
-                let bytes = span.accounted_bytes();
-                if state.spans.len() >= self.max_spans {
-                    state.stopped = Some(TraceBound::Spans(self.max_spans));
-                    state.past += 1;
-                    false
-                } else if state.bytes + bytes > self.max_bytes {
-                    state.stopped = Some(TraceBound::Bytes(self.max_bytes));
-                    state.past += 1;
-                    false
-                } else {
-                    state.bytes += bytes;
-                    state.spans.push(span);
-                    true
-                }
-            };
-            if self.forward.is_some() && (kept || always) {
+        if let Ok(mut state) = self.state.lock() {
+            state.outer.push(
+                RecordedSpan::from_event(&event),
+                self.max_spans,
+                self.max_bytes,
+            );
+            if self.forward.is_some() {
                 let lands = self.handle.as_ref().is_some_and(|h| h.emits(class));
                 let open = self.handle.as_ref().is_some_and(|h| h.is_open());
                 let lines = &mut state.lines;
-                match (kept, lands) {
-                    (true, true) => lines.written += 1,
-                    (false, true) => lines.written_past_bound += 1,
-                    (true, false) if !open => lines.closed += 1,
-                    (true, false) if class == CACHE_HIT_CLASS => lines.below_trace += 1,
-                    (true, false) => lines.below_debug += 1,
-                    (false, false) => {}
+                lines.spans += 1;
+                match lands {
+                    true => lines.written += 1,
+                    false if !open => lines.closed += 1,
+                    false if class == CACHE_HIT_CLASS => lines.below_trace += 1,
+                    false => lines.below_debug += 1,
                 }
-                counted = Some(());
             }
-            kept
-        } else {
-            false
-        };
-        if counted.is_some() && (kept || always) {
-            if let Some(forward) = &self.forward {
-                forward.record(event);
-            }
+        }
+        if let Some(forward) = &self.forward {
+            forward.record(event);
         }
     }
 }
@@ -1375,6 +1426,48 @@ pub struct TraceRecorder {
     log: Option<Arc<crate::endpoints::LogHandle>>,
     #[cfg(not(target_family = "wasm"))]
     scan_bound: usize,
+    /// The one whole-log scan, kept until the set of segment files changes.
+    #[cfg(not(target_family = "wasm"))]
+    scan_cache: Mutex<Option<CachedScan>>,
+}
+
+/// A whole-log scan and the listing of segment files it was made from.
+#[cfg(not(target_family = "wasm"))]
+struct CachedScan {
+    fingerprint: Vec<(std::path::PathBuf, u64, Option<String>)>,
+    traces: Vec<Arc<RecordedTrace>>,
+    scan: LogScan,
+}
+
+/// The segment files of `directory` with each one's size and modification
+/// time: it changes when a segment is made, rotated, retired or appended to.
+#[cfg(not(target_family = "wasm"))]
+fn fingerprint(directory: &std::path::Path) -> Vec<(std::path::PathBuf, u64, Option<String>)> {
+    // ambient: fs: lists the log's own segment directory to see whether it changed
+    #[allow(clippy::disallowed_methods)]
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x == crate::segments::SEGMENT_EXTENSION)
+        })
+        .map(|p| {
+            // ambient: fs: the size and time of one of the log's own segment files
+            #[allow(clippy::disallowed_methods)]
+            let m = std::fs::metadata(&p).ok();
+            (
+                p,
+                m.as_ref().map_or(0, |m| m.len()),
+                m.and_then(|m| m.modified().ok()).map(|t| format!("{t:?}")),
+            )
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 impl TraceRecorder {
@@ -1417,6 +1510,8 @@ impl TraceRecorder {
             log: None,
             #[cfg(not(target_family = "wasm"))]
             scan_bound: SCAN_BOUND_BYTES,
+            #[cfg(not(target_family = "wasm"))]
+            scan_cache: Mutex::new(None),
         }
     }
 
@@ -1604,9 +1699,9 @@ impl TraceRecorder {
             Ok(mut s) => std::mem::take(&mut *s),
             Err(_) => Collected::default(),
         };
-        let mut lines = collected.lines;
-        lines.kept = collected.spans.len();
-        let mut spans = collected.spans;
+        let lines = collected.lines;
+        let (past, stopped) = (collected.outer.past, collected.outer.stopped);
+        let mut spans = collected.outer.into_spans();
         if let Some(root) = spans
             .iter_mut()
             .find(|s| s.parent.is_none() && s.target == target)
@@ -1617,8 +1712,8 @@ impl TraceRecorder {
             id: id.clone(),
             owner: capability.principal().map(str::to_string),
             spans,
-            incomplete: collected.stopped,
-            spans_past_bound: collected.past,
+            incomplete: stopped,
+            spans_past_bound: past,
             outcome: match &result {
                 Ok(_) => "ok".to_string(),
                 Err(e) => e.kind().to_string(),
@@ -1636,29 +1731,7 @@ impl TraceRecorder {
     /// incomplete, in words) and dropping the oldest whole traces past the
     /// trace bound.
     pub fn insert(&self, mut trace: RecordedTrace) {
-        let mut bytes = 0usize;
-        let mut keep = 0usize;
-        for span in &trace.spans {
-            if keep >= self.max_spans {
-                trace
-                    .incomplete
-                    .get_or_insert(TraceBound::Spans(self.max_spans));
-                break;
-            }
-            let b = span.accounted_bytes();
-            if bytes + b > self.max_trace_bytes {
-                trace
-                    .incomplete
-                    .get_or_insert(TraceBound::Bytes(self.max_trace_bytes));
-                break;
-            }
-            bytes += b;
-            keep += 1;
-        }
-        if keep < trace.spans.len() {
-            trace.spans_past_bound += (trace.spans.len() - keep) as u64;
-            trace.spans.truncate(keep);
-        }
+        self.hold(&mut trace);
         trace.origin = Origin::Memory;
         if let Ok(mut store) = self.store.lock() {
             while store.traces.len() >= self.max_traces {
@@ -1667,6 +1740,21 @@ impl TraceRecorder {
             }
             store.traces.push_back(Arc::new(trace));
         }
+    }
+
+    /// Hold `trace` to the span and byte bounds the way a live recording is
+    /// held: the root and the outer spans stay, the inner ones are left out
+    /// and counted, and the trace is marked incomplete.
+    fn hold(&self, trace: &mut RecordedTrace) {
+        let mut held = Outer::default();
+        for span in std::mem::take(&mut trace.spans) {
+            held.push(span, self.max_spans, self.max_trace_bytes);
+        }
+        if let Some(bound) = held.stopped {
+            trace.incomplete.get_or_insert(bound);
+        }
+        trace.spans_past_bound += held.past;
+        trace.spans = held.into_spans();
     }
 
     /// How many whole traces the bound has dropped since this recorder began.
@@ -1695,18 +1783,15 @@ impl TraceRecorder {
         if let Some(t) = held.filter(|t| may_read(t, reader)) {
             return (Some(t), LogScan::default());
         }
-        // A found read parses only the lines of the id asked for, and its
-        // page says what the scan could not read among THOSE lines.
-        let (traces, scan) = self.read_log(Some(id), Parse::OfId);
-        if let Some(t) = traces.into_iter().next().filter(|t| may_read(t, reader)) {
-            return (Some(t), scan);
-        }
-        // A trace the reader may not read, one that is not held and one that
-        // does not exist then all do the same further work: one scan parsing
-        // every line that names a trace, whose count is the whole log's, so
-        // neither the bytes nor the time say which of them it was.
-        let (_, scan) = self.read_log(Some(id), Parse::Every);
-        (None, scan)
+        // The log on disk is read once for everyone (see `read_log`): a found
+        // read, a trace the reader may not read, one that is not held and one
+        // that does not exist all do the same work, so neither the bytes nor
+        // the time say which of them it was.
+        let (traces, scan) = self.read_log(reads_all(reader));
+        let found = traces
+            .into_iter()
+            .find(|t| t.id == id && may_read(t, reader));
+        (found, scan)
     }
 
     /// The traces `reader` may read, newest first: those in memory, then
@@ -1724,7 +1809,7 @@ impl TraceRecorder {
             .map(|s| s.traces.iter().rev().cloned().collect())
             .unwrap_or_default();
         let held: HashSet<String> = out.iter().map(|t| t.id.clone()).collect();
-        let (from_log, scan) = self.read_log(None, Parse::Every);
+        let (from_log, scan) = self.read_log(reads_all(reader));
         let mut on_disk: Vec<Arc<RecordedTrace>> = from_log
             .into_iter()
             .filter(|t| !held.contains(&t.id))
@@ -1736,48 +1821,55 @@ impl TraceRecorder {
     }
 
     #[cfg(target_family = "wasm")]
-    fn read_log(&self, _id: Option<&str>, _parse: Parse) -> (Vec<Arc<RecordedTrace>>, LogScan) {
+    fn read_log(&self, _may_scan: bool) -> (Vec<Arc<RecordedTrace>>, LogScan) {
         (Vec::new(), LogScan::default())
     }
 
+    /// Every trace on the log's disk, from one scan kept until the set of
+    /// segment files changes (a new segment, a rotation, retention, a line
+    /// appended). Only a reader of every trace (`may_scan`) can cause a scan: any
+    /// other reader is served the kept scan when it is current, and otherwise
+    /// told in words that the log was not read for it, so a caller with no
+    /// scopes cannot make the host read the log, however often it asks.
     #[cfg(not(target_family = "wasm"))]
-    fn read_log(&self, id: Option<&str>, parse: Parse) -> (Vec<Arc<RecordedTrace>>, LogScan) {
+    fn read_log(&self, may_scan: bool) -> (Vec<Arc<RecordedTrace>>, LogScan) {
         let Some(handle) = &self.log else {
             return (Vec::new(), LogScan::default());
         };
         let Some(directory) = crate::writer::resolve_directory(&handle.config()) else {
             return (Vec::new(), LogScan::default());
         };
-        let (traces, scan) = scan_directory_within(&directory, id, self.scan_bound, parse);
-        let traces = traces
+        let now = fingerprint(&directory);
+        let Ok(mut cache) = self.scan_cache.lock() else {
+            return (Vec::new(), LogScan::default());
+        };
+        if let Some(kept) = cache.as_ref().filter(|c| c.fingerprint == now) {
+            return (kept.traces.clone(), kept.scan.clone());
+        }
+        if !may_scan {
+            return (
+                Vec::new(),
+                LogScan {
+                    not_read_for_caller: true,
+                    ..LogScan::default()
+                },
+            );
+        }
+        let (traces, scan) = scan_directory_within(&directory, None, self.scan_bound, Parse::Every);
+        let traces: Vec<Arc<RecordedTrace>> = traces
             .into_iter()
             .map(|mut t| {
                 // The same bounds as a recording: a trace on disk is no
                 // exception to "bounds refuse or say so".
-                let mut bytes = 0;
-                let mut keep = 0;
-                for span in &t.spans {
-                    let b = span.accounted_bytes();
-                    if keep >= self.max_spans {
-                        t.incomplete
-                            .get_or_insert(TraceBound::Spans(self.max_spans));
-                        break;
-                    }
-                    if bytes + b > self.max_trace_bytes {
-                        t.incomplete
-                            .get_or_insert(TraceBound::Bytes(self.max_trace_bytes));
-                        break;
-                    }
-                    bytes += b;
-                    keep += 1;
-                }
-                if keep < t.spans.len() {
-                    t.spans_past_bound += (t.spans.len() - keep) as u64;
-                    t.spans.truncate(keep);
-                }
+                self.hold(&mut t);
                 Arc::new(t)
             })
             .collect();
+        *cache = Some(CachedScan {
+            fingerprint: now,
+            traces: traces.clone(),
+            scan: scan.clone(),
+        });
         (traces, scan)
     }
 
@@ -1984,13 +2076,13 @@ fn scan_directory_within(
             Err(_) => scan.segments_unreadable += 1,
         }
     }
-    let (mut traces, assembled) = assemble(texts.iter().map(String::as_str), id, parse);
+    let (mut traces, assembled, in_torn) = assemble(texts.iter().map(String::as_str), id, parse);
     scan.segments_unreadable += assembled.segments_unreadable;
     scan.lines_unreadable += assembled.lines_unreadable;
     scan.lines_torn += assembled.lines_torn;
     scan.headers_cut += assembled.headers_cut;
     for t in &mut traces {
-        t.log_scan = scan.clone();
+        t.log_scan = scan_for(&scan, &t.id, &in_torn);
     }
     (traces, scan)
 }
@@ -2069,9 +2161,9 @@ pub fn traces_in_segments<'a>(
     segments: impl IntoIterator<Item = &'a str>,
     id: Option<&str>,
 ) -> Vec<RecordedTrace> {
-    let (mut traces, scan) = assemble(segments, id, Parse::OfId);
+    let (mut traces, scan, in_torn) = assemble(segments, id, Parse::OfId);
     for t in &mut traces {
-        t.log_scan = scan.clone();
+        t.log_scan = scan_for(&scan, &t.id, &in_torn);
     }
     traces
 }
@@ -2080,13 +2172,16 @@ fn assemble<'a>(
     segments: impl IntoIterator<Item = &'a str>,
     id: Option<&str>,
     parse: Parse,
-) -> (Vec<RecordedTrace>, LogScan) {
+) -> (Vec<RecordedTrace>, LogScan, HashSet<String>) {
     use crate::line::{Header, Line};
     let mut traces: Vec<RecordedTrace> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut scan = LogScan::default();
     // Lines of a trace whose own columns could not be read, by trace id.
     let mut broken: HashMap<String, u64> = HashMap::new();
+    // The traces with a line in a segment whose last line was torn: only those
+    // may be missing a span to the tear.
+    let mut in_torn: HashSet<String> = HashSet::new();
     for text in segments {
         let Ok((header, offset)) = Header::parse(text) else {
             scan.segments_unreadable += 1;
@@ -2101,7 +2196,9 @@ fn assemble<'a>(
         // A last line with no newline was cut (a crash can cut it anywhere,
         // inside the id included): it is left out of every trace and counted.
         let mut body = &text[offset..];
+        let mut torn = false;
         if !body.is_empty() && !body.ends_with('\n') {
+            torn = true;
             scan.lines_torn += 1;
             body = body.rfind('\n').map_or("", |i| &body[..=i]);
         }
@@ -2135,6 +2232,9 @@ fn assemble<'a>(
             };
             if id.is_some_and(|id| id != trace_id) {
                 continue;
+            }
+            if torn {
+                in_torn.insert(trace_id.to_string());
             }
             let Some(span) = own.span else {
                 // `trace=` is there but the tracer's columns before it are
@@ -2215,7 +2315,17 @@ fn assemble<'a>(
             None => "unknown (the root span is not in the log)".to_string(),
         };
     }
-    (traces, scan)
+    (traces, scan, in_torn)
+}
+
+/// What a trace's own read says of the log: the whole scan, except that a torn
+/// last line is said only of the traces that have a line in the torn segment.
+fn scan_for(scan: &LogScan, id: &str, in_torn: &HashSet<String>) -> LogScan {
+    let mut own = scan.clone();
+    if !in_torn.contains(id) {
+        own.lines_torn = 0;
+    }
+    own
 }
 
 fn media(face: &str) -> ikigai_core::ReprType {
@@ -2425,7 +2535,7 @@ impl TraceSetEndpoint {
 /// span's line was written.
 fn lines_said(lines: &Lines) -> Option<String> {
     let left = lines.below_debug + lines.below_trace + lines.closed;
-    if left == 0 && lines.written_past_bound == 0 {
+    if left == 0 {
         return None;
     }
     let mut parts: Vec<String> = Vec::new();
@@ -2448,26 +2558,16 @@ fn lines_said(lines: &Lines) -> Option<String> {
             plural(lines.closed, "span was", "spans were")
         ));
     }
-    let head = if lines.written == 0 && lines.written_past_bound == 0 {
+    let head = if lines.written == 0 {
         "kept in memory only, ".to_string()
     } else {
         String::new()
     };
     let mut said = format!("{head}{}", parts.join("; "));
-    if left > 0 && (lines.written > 0 || lines.written_past_bound > 0) {
+    if left > 0 && lines.written > 0 {
         said.push_str(&format!(
-            "; {} of {} kept spans written",
-            lines.written, lines.kept
-        ));
-    }
-    if lines.written_past_bound > 0 {
-        if !said.is_empty() {
-            said.push_str("; ");
-        }
-        said.push_str(&format!(
-            "{} past the bound written all the same: a capability denial is written at every \
-             level and past the bound",
-            plural(lines.written_past_bound, "line", "lines")
+            "; {} of {} spans written",
+            lines.written, lines.spans
         ));
     }
     Some(said)

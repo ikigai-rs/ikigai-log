@@ -927,10 +927,21 @@ for the Sink.
   dropped.
 * **Bounds say so.** A full recorder drops whole oldest traces, and the set says how many. A
   trace past its span or byte bound says, in words, that it is incomplete and how many spans
-  it did not keep ("root not recorded", "depth unknown"). Worst case in memory at the
+  it left out. The bound is held to the OUTER spans: the root and the outer spans stay and the
+  innermost are left out and counted, on a live recording and on read-back alike. The bound is
+  on the recording only: the host's log keeps every line. Worst case in memory at the
   defaults: 256 traces × 262,144 accounted bytes = 67,108,864 bytes. The count is true because
   every string a span keeps is bounded where it is kept: a note value or status string is cut at
-  512 bytes with `…`, and a scope is counted whole.
+  `MAX_VALUE_BYTES` (512) with `…`, and a scope is counted whole. A span's scopes are shown up
+  to `MAX_SCOPES_SHOWN` (16); the rest are counted, and every scope is still checked. A span
+  that ran under no scope at all is for the root alone, in memory and read back. A span with
+  no clock reading says "did not run" rather than a duration.
+* **Reading the log on disk.** The scan of the log is kept until the set of segment files
+  changes (a new segment, a rotation, retention, a line appended). Only a reader of every
+  trace (`urn:cap:log:trace:read`, or root) can cause a scan; any other caller is served the
+  kept scan when current and otherwise told "the log on disk was not read for you", so a caller
+  with no scopes cannot make the host read the log. A torn last line is said only of the traces
+  that have a line in the torn segment.
 * **On disk.** `LogTracer::with_trace(id)` as the recording's forward tracer writes `trace=<id>`
   on every line, and `TraceRecorder::with_log(handle)` reads a trace back from those lines
   behind the same names after a restart. A recording made through the Sink on a recorder made
@@ -940,14 +951,12 @@ for the Sink.
   recording hides no denial the host's log would hold). On a kernel with no clock or a log that
   is not open it stays in memory only. Otherwise the Sink counts each line as it forwards it and
   says only what is true: how many spans were not written and why (level below `debug`, cache
-  hits below `trace`, the log closed while the target ran), how many of the kept spans were
-  written, and how many lines past the bound were written all the same. On wasm32 there is no log file to write to: the Sink counts nothing
-  and says nothing about lines. A span past the recorder's span or byte bound is neither kept
-  nor written, except a denial. The log does not record that a cache hit was left out: a trace
+  hits below `trace`, the log closed while the target ran), how many of the spans were
+  written. On wasm32 there is no log file to write to: the Sink counts nothing
+  and says nothing about lines. A span past the recorder's span or byte bound is written all the same: the bound is on the recording only. The log does not record that a cache hit was left out: a trace
   read back from a log at level `debug` shows its other spans, with nothing said of the missing
-  hit. A trace read back without its root span says so in every face, the JSON's `incomplete`
-  included.
-* **What a read-back costs.** A read of one trace parses only the log lines holding its id, and
+  hit. A trace read back whose root line is not in the log says so in every face.
+* **What a read-back costs.** A read parses the log once, kept as above; and
   its page counts the unparsable lines among those. A miss (an id that does not exist, or one
   the caller may not read) then parses every line naming a trace, so every miss costs the same
   and answers the same bytes, with the whole log's unparsable count. A `.log` file in the
@@ -973,7 +982,8 @@ for the Sink.
 * **Upgrade.** `trace=` is a new column on new lines. A segment written by any older release
   reads and verifies as before (`tests/upgrade.rs`, one fixture per release under
   `tests/fixtures/older/`). Releases 0.9.2, 0.12.0 and 0.15.1 verify a 0.15.2 segment and keep
-  `trace=` as an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`).
+  `trace=` as an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`); 0.16.0, run, does
+  the same with a 0.16.1 segment (`older-readers-of-0.16.1.txt`).
 
 ## One dial, and a floor it cannot reach
 

@@ -88,20 +88,26 @@ fn the_sinks_verb_reaches_the_request() {
 
 #[test]
 fn a_span_keeps_its_last_notes_not_its_first() {
-    let recorder = Arc::new(TraceRecorder::new([1; 32]));
-    let kernel = kernel(recorder.clone(), Arc::default());
-    let (id, _) = block_on(recorder.record(
-        &kernel,
-        Request::new(Verb::Source, Iri::parse("urn:test:noisy").unwrap()),
-        &Capability::root(),
-        None,
-    ));
-    let outline = recorder
-        .get(&id, &Capability::root())
-        .unwrap()
-        .outline(&Capability::root());
+    // Core reserves `depends-on` for the kernel, so a span with 18 of them is
+    // built by hand, as a peer's subtree would arrive.
+    let event = ikigai_core::TraceEvent {
+        target: "urn:test:noisy".to_string(),
+        thread: String::new(),
+        started: None,
+        ended: None,
+        cache_hit: false,
+        span: 0,
+        parent: None,
+        capability: None,
+        notes: (0..18)
+            .map(|i| ("depends-on".to_string(), format!("urn:test:dep-{i:02}")))
+            .collect(),
+    };
+    let span = ikigai_log::trace::RecordedSpan::from_event(&event);
+    let trace = ikigai_log::trace::RecordedTrace::new("noisy", None, vec![span]);
+    let outline = trace.outline(&Capability::root());
     assert!(outline.contains("urn:test:dep-17"), "{outline}");
-    assert!(outline.contains("urn:test:dep-10"), "{outline}");
+    assert!(outline.contains("urn:test:dep-02"), "{outline}");
     assert!(!outline.contains("urn:test:dep-00"), "{outline}");
     assert!(!outline.contains("urn:test:dep-01"), "{outline}");
 }

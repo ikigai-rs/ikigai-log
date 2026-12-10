@@ -1,4 +1,8 @@
-//! Not compiled here. Built as its own package once per release, pinned with
+//! Not compiled here. For 0.16.0 and 0.16.1 the same program was built as `gen-old` against
+//! `ikigai-log = "=0.16.0"` (it wrote `segment-0.16.0.log` and produced
+//! `older-readers-of-0.16.1.txt` with `gen read`), and a variant calling
+//! `TraceRecorder::record` with `LogTracer::with_trace` as the forward, built against this
+//! tree by path, wrote `segment-0.16.1.log`. Regenerate in a scratch directory outside the repo. Built as its own package once per release, pinned with
 //! `ikigai-log = "=<version>"` and that release's ikigai-core (0.15.1: 0.5.7, 0.12.0: 0.3.0,
 //! 0.9.2: 0.2.1); `gen <dir>` wrote each `segment-<version>.log` here, and `gen read <file>`
 //! produced `older-readers-of-0.15.2.txt`. The 0.15.2 segment was written the same way

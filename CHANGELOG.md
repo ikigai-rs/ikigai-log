@@ -47,8 +47,15 @@ with the first release that changes a public name.
   (resolutions from `debug`, cache hits from `trace`); otherwise the answer says which of these
   kept it in memory only. A span past the recorder's bound is not written either. An empty
   `content` beside `target=` is no content.
-- A torn last line (a segment's last line with no newline) is left out of every trace and
-  said; a not-found answer is the same for an id that is not readable and one that does not
+- Rework (ledger #4774): the scan of the log is kept until the segment files change, and only
+  a reader of every trace can cause one (others are told it was not read for them); a trace past
+  its bound keeps its root and outer spans, and the host's log is never shortened by it; a torn
+  last line is said only of the traces in its segment; a span under zero scopes is root-only in
+  memory and on read-back; the recorder asks for dependency notes (`wants_dependencies`).
+  `Lines::kept` is now `Lines::spans` and `written_past_bound` is gone. New vocabulary terms are
+  listed below, and need a `/ns/log` deploy.
+- A torn last line (a segment's last line with no newline) is left out of the traces in its
+  segment and said; a not-found answer is the same for an id that is not readable and one that does not
   exist; `with_scan_bound(0)` is refused and the sentence names the bound in force.
 - The Turtle and JSON faces escape bidi marks, zero-width characters and C1 controls as
   `\uXXXX`.
