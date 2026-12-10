@@ -1193,8 +1193,19 @@ fn the_owner_reads_their_trace_from_disk_after_an_append_with_no_root_read() {
 /// `n` traces of `urn:test:parent` recorded into one fresh log in `dir`, the
 /// i-th at `at + 100 × i`: oldest first.
 fn record_many(dir: &std::path::Path, at: u64, n: u64, cap: &Capability) -> Vec<String> {
+    record_many_seeded(dir, at, n, cap, 77)
+}
+
+/// [`record_many`] by a recorder seeded with `seed`: two seeds, two sets of ids.
+fn record_many_seeded(
+    dir: &std::path::Path,
+    at: u64,
+    n: u64,
+    cap: &Capability,
+    seed: u8,
+) -> Vec<String> {
     let handle = open_log(dir, at);
-    let recorder = Arc::new(TraceRecorder::new([77; 32]));
+    let recorder = Arc::new(TraceRecorder::new([seed; 32]));
     let kernel = kernel(recorder.clone());
     let mut ids = Vec::new();
     for i in 0..n {
@@ -1262,5 +1273,90 @@ fn the_set_lists_at_most_the_trace_bound_from_disk_and_says_how_many_more() {
     assert!(
         oldest.contains("read back from the log on disk"),
         "{oldest}"
+    );
+}
+
+/// Rework round 4, item 1: a trace recorded with no principal is not read
+/// back from disk by a caller with no principal. It is not found, in the same
+/// bytes as an id that does not exist: (a) for a caller holding
+/// `urn:cap:log:trace:record` on a cold recorder, (b) for a caller with no
+/// principal and no scope after a reader of every trace has read the log.
+#[test]
+fn an_ownerless_trace_on_disk_is_not_found_for_a_caller_with_no_principal() {
+    let recorder_cap = Capability::scoped([CAP_TRACE_RECORD]);
+    let dir = Scratch::new("ownerless");
+    let id = record_to_log(&dir.0, 1_000, 51, &recorder_cap);
+
+    // (a) A cold recorder, a caller with the same capability it was recorded under.
+    let (_, kernel) = reader_of(&dir.0, None);
+    let theirs = not_found_for(&kernel, &id, &recorder_cap);
+    let unknown = not_found_for(&kernel, "no-such-id", &recorder_cap);
+    assert_eq!(theirs, unknown);
+
+    // (b) After a root read, a caller with no principal and no scope.
+    let (_, kernel) = reader_of(&dir.0, None);
+    let set = read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
+    assert!(set.contains(&id), "{set}");
+    let nobody = Capability::scoped(Vec::<String>::new());
+    let theirs = not_found_for(&kernel, &id, &nobody);
+    let unknown = not_found_for(&kernel, "no-such-id", &nobody);
+    assert_eq!(theirs, unknown);
+    let set = read(&kernel, "urn:log:trace", None, &nobody).unwrap();
+    assert!(!set.contains(&id), "{set}");
+}
+
+/// Rework round 4, item 2: a listing merges only the index entries its caller
+/// may read. A caller with no principal and no way to read every trace merges
+/// none; an owner merges only their own.
+#[test]
+fn a_listing_merges_only_the_entries_its_caller_may_read() {
+    let alice = Capability::scoped([CAP_TRACE_RECORD])
+        .with_principal("urn:agent:alice")
+        .unwrap();
+    let bob = Capability::scoped([CAP_TRACE_RECORD])
+        .with_principal("urn:agent:bob")
+        .unwrap();
+    let dir = Scratch::new("merge-owner");
+    let a = Scratch::new("merge-a");
+    let b = Scratch::new("merge-b");
+    let theirs = record_many_seeded(&a.0, 1_000, 3, &alice, 78);
+    let others = record_many_seeded(&b.0, 5_000, 2, &bob, 79);
+    std::fs::copy(&a.segments()[0], dir.0.join("01-a.log")).unwrap();
+    std::fs::copy(&b.segments()[0], dir.0.join("02-b.log")).unwrap();
+    let (recorder, kernel) = reader_of(&dir.0, None);
+
+    // Warm the index with a root read.
+    let set = read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
+    assert!(set.contains("5 traces you may read"), "{set}");
+    let warm = recorder.merged_on_disk();
+
+    // No principal, no scope: an empty listing, with nothing merged.
+    let nobody = Capability::scoped(Vec::<String>::new());
+    let set = read(&kernel, "urn:log:trace", None, &nobody).unwrap();
+    assert!(!set.contains(&theirs[0]), "{set}");
+    assert_eq!(recorder.merged_on_disk(), warm, "nothing merged for nobody");
+    // A scope but no principal: the same.
+    let set = read(
+        &kernel,
+        "urn:log:trace",
+        None,
+        &Capability::scoped([CAP_TRACE_RECORD]),
+    )
+    .unwrap();
+    assert!(!set.contains(&theirs[0]), "{set}");
+    assert_eq!(
+        recorder.merged_on_disk(),
+        warm,
+        "nothing merged without a principal"
+    );
+
+    // An owner merges their own entries only.
+    let set = read(&kernel, "urn:log:trace", None, &alice).unwrap();
+    assert!(theirs.iter().all(|id| set.contains(id.as_str())), "{set}");
+    assert!(!others.iter().any(|id| set.contains(id.as_str())), "{set}");
+    assert_eq!(
+        recorder.merged_on_disk(),
+        warm + 3,
+        "alice's three entries alone"
     );
 }

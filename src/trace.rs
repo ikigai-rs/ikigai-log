@@ -1757,8 +1757,8 @@ impl TraceRecorder {
             return (Some(t), LogScan::default());
         }
         #[cfg(not(target_family = "wasm"))]
-        if let Some(found) = self.on_disk(reader, |disk| disk.get(id, reader, self)) {
-            return found;
+        if let Some((found, scan)) = self.on_disk(reader, |disk| disk.get(id, reader, self)) {
+            return (found.filter(|t| may_read(t, reader)), scan);
         }
         (None, LogScan::default())
     }
@@ -1838,6 +1838,15 @@ impl TraceRecorder {
     #[cfg(not(target_family = "wasm"))]
     pub fn indexed_on_disk(&self) -> usize {
         self.disk.lock().map_or(0, |d| d.entries())
+    }
+
+    /// How many index entries the listings and reads of the log on disk have
+    /// merged since this recorder began: for the tests that a listing merges
+    /// only the entries its caller may read.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn merged_on_disk(&self) -> u64 {
+        self.disk.lock().map_or(0, |d| d.merged_entries())
     }
 
     /// The set's outline over `traces`: one trace per line, newest first. The

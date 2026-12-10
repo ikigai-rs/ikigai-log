@@ -949,13 +949,23 @@ for the Sink.
   segment.
 * **What the read-back keeps.** Per segment file, one entry per trace id with a line in it: a
   64-bit hash of the id keyed by the recorder's seed, the earliest start, the owner, the root's
-  target and where it first appears, 48 bytes with its key before the hash map's overhead, with each
-  segment's principals and root targets held once. The index is bounded by the 64 MiB scan
-  bound: it holds one entry per trace per segment read, and never an assembled trace. Measured
-  on a dense log (below), 378,725 entries raised the resident set by 18.8 MiB. Beside it, at most the
-  recorder's trace bound of assembled traces are kept (256 by default, each held to the
-  recorder's byte bound), so the worst case kept there is the same 64 MiB as the recorder's
-  own; an assembled trace is dropped when a segment file holding it changes.
+  target and where it first appears. An entry is 32 bytes with its key, in a vector sorted by
+  key and sized to fit (no hash map's empty buckets); each segment's principals are held once,
+  and its root targets once, end to end in one string with 4 bytes of offset each. The index
+  never holds an assembled trace, and is bounded by the 64 MiB scan bound: an indexed line adds
+  at most 60 bytes beside the bytes of a new target and a new principal, and the shortest line
+  the read-back indexes is about 47 bytes beside those, so the index is under 1.3 times the
+  bytes it read: **under 82 MiB at the 64 MiB scan bound**, beside the recorder's own 64 MiB
+  worst case. Measured live (a counting allocator, not the resident set), at the scan bound:
+  11.6 MiB for 381,182 traces with 50 root targets (32 bytes a trace), 20.9 MiB for 372,927
+  traces each with its own root target (58 bytes a trace), and 47.4 MiB for 1,155,472 traces
+  in the shortest lines it indexes, each with its own target (43 bytes a trace, the worst
+  case). While the index is built the heap peaks higher, by one segment's text (at most
+  16 MiB) and the maps that segment is gathered in: +33.9 MiB, +47.3 MiB and +105.4 MiB for
+  those three logs. Beside the index, at most the recorder's trace bound of assembled traces
+  are kept (256 by default, each held to the recorder's byte bound), so the worst case kept
+  there is the same 64 MiB as the recorder's own; an assembled trace is dropped when a segment
+  file holding it changes.
 * **On disk.** `LogTracer::with_trace(id)` as the recording's forward tracer writes `trace=<id>`
   on every line, and `TraceRecorder::with_log(handle)` reads a trace back from those lines
   behind the same names after a restart. A recording made through the Sink on a recorder made
@@ -975,13 +985,18 @@ for the Sink.
   is parsed. A found read then parses only the lines holding its id, in only the segment files
   that hold it. A miss (an id that does not exist, or one the caller may not read) parses
   nothing more and answers the same bytes either way, with the whole log's unparsable count.
-  The set and its partitions assemble at most the recorder's trace bound of the newest traces on
-  disk and say how many more there are ("N older traces read back from the log are not listed",
-  JSON `notListed`); each can still be read by its id. Measured with `cargo test --release
-  --test trace_index_cost -- --ignored --nocapture` on an 11th Gen Intel Core i7-11800H, over
-  4 segments (66.7 MB) holding 378,724 one-span traces: the first list took 1.04 s and raised
-  the resident set by 18.8 MiB (19,252 KiB); a second list 93 ms; a found read of the oldest trace 14 ms; a
-  miss 0.1 ms; a list after one line was appended to the last segment 0.46 s (that segment
+  The set and its partitions merge the segments' sorted entries as a stream, keeping only the
+  recorder's trace bound of the newest, assemble at most that many and say how many more there
+  are ("N older traces read back from the log are not listed", JSON `notListed`); each can
+  still be read by its id. A caller with no principal who cannot read every trace is answered
+  an empty listing from disk at once, with nothing merged; an owner's listing merges only the
+  entries of their own traces. Measured with `cargo test --release --test trace_index_cost --
+  --ignored --nocapture` on an 11th Gen Intel Core i7-11800H, over 4 segments (67.1 MB)
+  holding 372,927 one-span traces, each with its own root target: the index built in 0.98 s;
+  the first list 0.25 s; a second list by root 54 ms, its heap peaking 0.1 MiB above the
+  index; a list by a principal 0.21 s (assembling their newest 256); a list by a caller with
+  no principal and no scope 0.1 ms, nothing allocated; a found read of the oldest trace 13 ms;
+  a miss 0.1 ms; a list after one line was appended to the last segment 0.50 s (that segment
   reparsed). A `.log` file in the
   directory that does not begin with the log's format line is not a segment and is ignored; an
   empty one is a segment being made and is not counted.

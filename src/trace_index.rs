@@ -3,18 +3,21 @@
 //! A read-back of the log keeps, per segment file, one small entry per trace
 //! id with a line in it, never the assembled traces: a keyed 64-bit hash of
 //! the id, the earliest start, the owner, the root's target and the line it
-//! first appears on. An entry is 48 bytes with its key, before the hash map's own overhead;
-//! the principals and root targets are held once per segment. A segment is
-//! parsed once and its entry kept until the file changes (its size or time),
-//! so a line appended to the live segment reparses that segment alone, a new
-//! or retired segment only itself.
+//! first appears on. An entry is 32 bytes with its key, in a vector sorted by
+//! key and sized to fit; each segment's principals are held once, and its root
+//! targets once, end to end in one string with 4 bytes of offset each. A
+//! segment is parsed once and its entry kept until the file changes (its size
+//! or time), so a line appended to the live segment reparses that segment
+//! alone, a new or retired segment only itself.
 //!
 //! A trace is assembled from the index only when it is read: a found read
 //! parses only the lines that hold its id, in only the segments that hold it.
-//! The set assembles at most the recorder's trace bound of the newest traces
-//! on disk and says how many more there are. Assembled traces are kept, at
-//! most that many (each held to the recorder's byte bound), until a segment
-//! holding them changes.
+//! The set merges the segments' sorted entries as a stream, keeping only the
+//! recorder's trace bound of the newest it may list, assembles those and says
+//! how many more there are. A caller who can read nothing on disk merges
+//! nothing; an owner merges only the entries of their own traces. Assembled
+//! traces are kept, at most that many (each held to the recorder's byte
+//! bound), until a segment holding them changes.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -65,12 +68,63 @@ struct Seen {
     first_line: u32,
 }
 
+/// [`Seen`] as kept, with its key: 32 bytes, in a vector sorted by key and
+/// sized to fit, so the index holds no hash map's empty buckets.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    hash: u64,
+    /// `u64::MAX` for none.
+    started: u64,
+    /// [`UNSET`] for no line whose own columns parse, [`NO_PRINCIPAL`] for a
+    /// line with none.
+    owner: u32,
+    /// [`UNSET`] for none.
+    root: u32,
+    first_line: u32,
+}
+
+const UNSET: u32 = u32::MAX;
+const NO_PRINCIPAL: u32 = u32::MAX - 1;
+
+impl Entry {
+    fn pack(hash: u64, seen: &Seen) -> Entry {
+        Entry {
+            hash,
+            started: seen.started.unwrap_or(u64::MAX),
+            owner: match seen.owner {
+                None => UNSET,
+                Some(None) => NO_PRINCIPAL,
+                Some(Some(p)) => p,
+            },
+            root: seen.root.unwrap_or(UNSET),
+            first_line: seen.first_line,
+        }
+    }
+
+    fn seen(&self) -> Seen {
+        Seen {
+            started: (self.started != u64::MAX).then_some(self.started),
+            owner: match self.owner {
+                UNSET => None,
+                NO_PRINCIPAL => Some(None),
+                p => Some(Some(p)),
+            },
+            root: (self.root != UNSET).then_some(self.root),
+            first_line: self.first_line,
+        }
+    }
+}
+
 /// What one segment file holds of the traces.
 struct SegmentIndex {
     key: SegmentKey,
-    seen: HashMap<u64, Seen>,
+    /// Sorted by hash.
+    seen: Vec<Entry>,
     principals: Vec<String>,
-    targets: Vec<String>,
+    /// The root targets, one after another; `target_ends[i]` is where the
+    /// i-th ends.
+    targets: String,
+    target_ends: Vec<u32>,
     /// The file could not be read, or begins with no header.
     unreadable: bool,
     header_cut: bool,
@@ -79,12 +133,30 @@ struct SegmentIndex {
 }
 
 impl SegmentIndex {
+    fn get(&self, hash: u64) -> Option<Seen> {
+        self.seen
+            .binary_search_by_key(&hash, |e| e.hash)
+            .ok()
+            .map(|i| self.seen[i].seen())
+    }
+
+    fn target(&self, i: u32) -> &str {
+        let i = i as usize;
+        let start = if i == 0 {
+            0
+        } else {
+            self.target_ends[i - 1] as usize
+        };
+        &self.targets[start..self.target_ends[i] as usize]
+    }
+
     fn unreadable(key: SegmentKey) -> SegmentIndex {
         SegmentIndex {
             key,
-            seen: HashMap::new(),
+            seen: Vec::new(),
             principals: Vec::new(),
-            targets: Vec::new(),
+            targets: String::new(),
+            target_ends: Vec::new(),
             unreadable: true,
             header_cut: false,
             torn: false,
@@ -112,6 +184,7 @@ impl SegmentIndex {
         }
         let mut principals: HashMap<String, u32> = HashMap::new();
         let mut targets: HashMap<String, u32> = HashMap::new();
+        let mut seen: HashMap<u64, Seen> = HashMap::new();
         for (n, raw) in body.lines().enumerate() {
             if !raw.contains("trace=") {
                 continue;
@@ -128,7 +201,7 @@ impl SegmentIndex {
             let Some(trace_id) = own.trace else {
                 continue;
             };
-            let seen = out.seen.entry(hasher.hash_one(trace_id)).or_insert(Seen {
+            let seen = seen.entry(hasher.hash_one(trace_id)).or_insert(Seen {
                 started: None,
                 owner: None,
                 root: None,
@@ -150,13 +223,22 @@ impl SegmentIndex {
                 }));
             }
             if own.parent.is_none() && seen.root.is_none() {
-                let next = out.targets.len() as u32;
+                let next = out.target_ends.len() as u32;
                 seen.root = Some(*targets.entry(entry.subject.clone()).or_insert_with(|| {
-                    out.targets.push(entry.subject.clone());
+                    out.targets.push_str(&entry.subject);
+                    out.target_ends.push(out.targets.len() as u32);
                     next
                 }));
             }
         }
+        drop(targets);
+        drop(principals);
+        out.seen = seen.iter().map(|(h, v)| Entry::pack(*h, v)).collect();
+        drop(seen);
+        out.seen.sort_unstable_by_key(|e| e.hash);
+        out.targets.shrink_to_fit();
+        out.target_ends.shrink_to_fit();
+        out.principals.shrink_to_fit();
         out
     }
 }
@@ -172,12 +254,26 @@ struct Merged<'a> {
     segments: (usize, usize),
 }
 
+/// A listed trace's order (its start, then where it first appears), its hash
+/// and the segments holding it.
+type Newest = ((Option<u64>, (usize, u32)), u64, (usize, usize));
+
+/// Which entries a merge visits.
+enum Keep<'a> {
+    Hash(u64),
+    Hashes(&'a HashSet<u64>),
+    Every,
+}
+
 /// The index of the log on disk, and the traces assembled from it.
 pub(super) struct DiskIndex {
     hasher: IdHasher,
     segments: Vec<SegmentIndex>,
     scan: LogScan,
     assembled: VecDeque<(Vec<SegmentKey>, Arc<RecordedTrace>)>,
+    /// How many index entries the merges have visited, for the tests that a
+    /// listing merges only what its caller may read.
+    merged_entries: std::cell::Cell<u64>,
 }
 
 impl DiskIndex {
@@ -187,6 +283,7 @@ impl DiskIndex {
             segments: Vec::new(),
             scan: LogScan::default(),
             assembled: VecDeque::new(),
+            merged_entries: std::cell::Cell::new(0),
         }
     }
 }
@@ -289,50 +386,107 @@ impl DiskIndex {
         self.segments.iter().map(|s| s.seen.len()).sum()
     }
 
-    fn merged(&self, only_hash: Option<u64>) -> Vec<Merged<'_>> {
-        let mut out: Vec<Merged<'_>> = Vec::new();
-        let mut at: HashMap<u64, usize> = HashMap::new();
-        for (n, s) in self.segments.iter().enumerate() {
-            let mut add = |hash: u64, seen: &Seen| {
-                let i = *at.entry(hash).or_insert_with(|| {
-                    out.push(Merged {
-                        hash,
-                        started: None,
-                        owner: None,
-                        root: None,
-                        first: (n, seen.first_line),
-                        segments: (n, n),
-                    });
-                    out.len() - 1
-                });
-                let m = &mut out[i];
-                m.segments.1 = n;
-                if let Some(t) = seen.started {
-                    m.started = Some(m.started.map_or(t, |s| s.min(t)));
-                }
-                if m.owner.is_none() {
-                    m.owner = seen
-                        .owner
-                        .map(|o| o.map(|p| s.principals[p as usize].as_str()));
-                }
-                if m.root.is_none() {
-                    m.root = seen.root.map(|r| s.targets[r as usize].as_str());
-                }
+    /// How many index entries the merges have visited.
+    pub(super) fn merged_entries(&self) -> u64 {
+        self.merged_entries.get()
+    }
+
+    /// The hashes of the traces with a line owned by `principal` in any
+    /// segment: every trace whose merged owner is `principal` is among them.
+    fn owned_by(&self, principal: &str) -> HashSet<u64> {
+        let mut out = HashSet::new();
+        for s in &self.segments {
+            let Some(p) = s.principals.iter().position(|q| q == principal) else {
+                continue;
             };
-            match only_hash {
-                Some(h) => {
-                    if let Some(seen) = s.seen.get(&h) {
-                        add(h, seen);
-                    }
+            let p = p as u32;
+            out.extend(s.seen.iter().filter(|e| e.owner == p).map(|e| e.hash));
+        }
+        out
+    }
+
+    /// One trace id's entries, in segment order, merged.
+    fn fold(&self, hash: u64, parts: &[(usize, Seen)]) -> Merged<'_> {
+        let (n0, first) = parts[0];
+        let mut m = Merged {
+            hash,
+            started: None,
+            owner: None,
+            root: None,
+            first: (n0, first.first_line),
+            segments: (n0, n0),
+        };
+        for &(n, seen) in parts {
+            self.merged_entries.set(self.merged_entries.get() + 1);
+            let s = &self.segments[n];
+            m.segments.1 = n;
+            if let Some(t) = seen.started {
+                m.started = Some(m.started.map_or(t, |s| s.min(t)));
+            }
+            if m.owner.is_none() {
+                m.owner = seen
+                    .owner
+                    .map(|o| o.map(|p| s.principals[p as usize].as_str()));
+            }
+            if m.root.is_none() {
+                m.root = seen.root.map(|r| s.target(r));
+            }
+        }
+        m
+    }
+
+    /// Each trace id `only` keeps, merged across the segments holding it,
+    /// handed to `each` one at a time: nothing is gathered here. Every id is
+    /// visited by merging the segments' entries, each sorted by hash.
+    fn each_merged<'a>(&'a self, only: Keep<'_>, mut each: impl FnMut(Merged<'a>)) {
+        let mut parts: Vec<(usize, Seen)> = Vec::new();
+        let mut one = |h: u64, parts: &mut Vec<(usize, Seen)>| {
+            parts.clear();
+            for (n, s) in self.segments.iter().enumerate() {
+                if let Some(seen) = s.get(h) {
+                    parts.push((n, seen));
                 }
-                None => {
-                    for (h, seen) in &s.seen {
-                        add(*h, seen);
+            }
+            if !parts.is_empty() {
+                each(self.fold(h, parts));
+            }
+        };
+        match only {
+            Keep::Hash(h) => one(h, &mut parts),
+            Keep::Hashes(hashes) => {
+                for h in hashes.iter() {
+                    one(*h, &mut parts);
+                }
+            }
+            Keep::Every => {
+                use std::cmp::Reverse;
+                use std::collections::BinaryHeap;
+                let mut at = vec![0usize; self.segments.len()];
+                let mut next: BinaryHeap<Reverse<(u64, usize)>> = self
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(n, s)| s.seen.first().map(|e| Reverse((e.hash, n))))
+                    .collect();
+                while let Some(Reverse((h, _))) = next.peek().copied() {
+                    parts.clear();
+                    // Equal hashes come off in segment order.
+                    while let Some(Reverse((g, n))) = next.peek().copied() {
+                        if g != h {
+                            break;
+                        }
+                        next.pop();
+                        let s = &self.segments[n];
+                        parts.push((n, s.seen[at[n]].seen()));
+                        at[n] += 1;
+                        if let Some(e) = s.seen.get(at[n]) {
+                            next.push(Reverse((e.hash, n)));
+                        }
                     }
+                    each(self.fold(h, &parts));
                 }
             }
         }
-        out
     }
 
     /// Assemble the traces of `wanted` from the segments that hold them: one
@@ -405,9 +559,13 @@ impl DiskIndex {
         recorder: &TraceRecorder,
     ) -> Option<Arc<RecordedTrace>> {
         let hash = self.hasher.hash_one(id);
-        let merged = self.merged(Some(hash));
-        let m = merged.first()?;
-        if !reads_all(reader) && m.owner.flatten() != reader.principal() {
+        let mut merged = None;
+        self.each_merged(Keep::Hash(hash), |m| merged = Some(m));
+        let m = merged.as_ref()?;
+        // As the list's filter: an ownerless trace is not the trace of a
+        // caller with no principal.
+        let principal = reader.principal();
+        if !reads_all(reader) && (principal.is_none() || m.owner.flatten() != principal) {
             return None;
         }
         if let Some(t) = self.kept(id, &self.keys_of(m.segments)) {
@@ -422,7 +580,6 @@ impl DiskIndex {
             first: m.first,
             segments: m.segments,
         };
-        drop(merged);
         self.assemble(&[&wanted], Some(id), recorder)
             .into_iter()
             .find(|t| t.id == id)
@@ -438,39 +595,65 @@ impl DiskIndex {
         held: &HashSet<String>,
         recorder: &TraceRecorder,
     ) -> (Vec<Arc<RecordedTrace>>, usize) {
-        let held: HashSet<u64> = held.iter().map(|id| self.hasher.hash_one(id)).collect();
         let all = reads_all(reader);
         let principal = reader.principal();
-        let mut merged: Vec<Merged<'_>> = self
-            .merged(None)
-            .into_iter()
-            .filter(|m| !held.contains(&m.hash))
-            .filter(|m| all || (principal.is_some() && m.owner.flatten() == principal))
-            .filter(|m| match only {
-                Only::Every => true,
-                Only::Owner(p) => m.owner.flatten() == Some(p),
-                Only::Root(iri) => m.root == Some(iri),
-            })
-            .collect();
-        // Newest first: by start, and among equal starts the later in the log.
-        merged.sort_by_key(|m| std::cmp::Reverse((m.started, m.first)));
-        let not_listed = merged.len().saturating_sub(recorder.max_traces);
-        merged.truncate(recorder.max_traces);
+        // A caller who reads neither every trace nor any of its own reads
+        // nothing on disk: answered at once, with nothing merged.
+        if !all && principal.is_none() {
+            return (Vec::new(), 0);
+        }
+        let held: HashSet<u64> = held.iter().map(|id| self.hasher.hash_one(id)).collect();
+        // Only an owner's traces (the caller's own, or the owner partition's)
+        // are merged when the listing is of one owner's.
+        let owner = match (all, only) {
+            (false, _) => principal,
+            (true, Only::Owner(p)) => Some(p),
+            (true, _) => None,
+        };
+        let owned = owner.map(|p| self.owned_by(p));
+        let keep = owned.as_ref().map_or(Keep::Every, Keep::Hashes);
+        // Newest first: by start, and among equal starts the later in the
+        // log. Only the newest of the trace bound are kept while merging.
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let bound = recorder.max_traces;
+        let mut newest: BinaryHeap<Reverse<Newest>> = BinaryHeap::new();
+        let mut matched = 0usize;
+        self.each_merged(keep, |m| {
+            let wanted = !held.contains(&m.hash)
+                && (all || (principal.is_some() && m.owner.flatten() == principal))
+                && match only {
+                    Only::Every => true,
+                    Only::Owner(p) => m.owner.flatten() == Some(p),
+                    Only::Root(iri) => m.root == Some(iri),
+                };
+            if !wanted {
+                return;
+            }
+            matched += 1;
+            newest.push(Reverse(((m.started, m.first), m.hash, m.segments)));
+            if newest.len() > bound {
+                newest.pop();
+            }
+        });
+        let not_listed = matched.saturating_sub(bound);
+        let mut newest: Vec<Newest> = newest.into_iter().map(|Reverse(e)| e).collect();
+        newest.sort_by_key(|e| Reverse(e.0));
         // Owned: `assemble` borrows the index mutably.
-        let merged: Vec<(Merged<'static>, Option<u64>, (usize, u32))> = merged
+        let merged: Vec<(Merged<'static>, Option<u64>, (usize, u32))> = newest
             .into_iter()
-            .map(|m| {
+            .map(|((started, first), hash, segments)| {
                 (
                     Merged {
-                        hash: m.hash,
-                        started: m.started,
+                        hash,
+                        started,
                         owner: None,
                         root: None,
-                        first: m.first,
-                        segments: m.segments,
+                        first,
+                        segments,
                     },
-                    m.started,
-                    m.first,
+                    started,
+                    first,
                 )
             })
             .collect();
@@ -510,12 +693,9 @@ impl DiskIndex {
 
 #[cfg(test)]
 mod tests {
-    /// The README and the module say an index entry is 48 bytes with its key.
+    /// The README and the module say an index entry is 32 bytes with its key.
     #[test]
-    fn an_index_entry_is_48_bytes_with_its_key() {
-        assert_eq!(
-            std::mem::size_of::<u64>() + std::mem::size_of::<super::Seen>(),
-            48
-        );
+    fn an_index_entry_is_32_bytes_with_its_key() {
+        assert_eq!(std::mem::size_of::<super::Entry>(), 32);
     }
 }

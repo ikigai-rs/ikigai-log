@@ -20,14 +20,19 @@ with the first release that changes a public name.
 - Quoted values in every error and in the verify report (`line::shown`, used by `chain`,
   `access`, `segments` and `graph`) now also escape the zero-width characters and joiners,
   word joiners and invisible operators, the Arabic letter mark and the byte order mark.
-- The read-back of the log keeps an index of trace ids per segment file (about 48 bytes a
-  trace, never the assembled traces), reparsing only a segment file that is new or changed. A
-  found read parses only its id's lines in the segments that hold it; a miss parses nothing.
-  The set lists at most the recorder's trace bound of the newest traces on disk and says how
-  many more there are (`LogScan::traces_not_listed`, JSON `notListed`); each can still be read
-  by its id. Only a caller with a principal, `urn:cap:log:trace:record` or
-  `urn:cap:log:trace:read` can cause a segment file to be parsed; any other caller is served
-  the index when it is current and is otherwise told the log was not read for it.
+- The read-back of the log keeps an index of trace ids per segment file (32 bytes a trace
+  with its key, plus each segment's root targets and principals once; measured 32 to 58 bytes
+  a trace live, and under 82 MiB at the 64 MiB scan bound in the worst case), never the
+  assembled traces, reparsing only a segment file that is new or changed. A found read parses
+  only its id's lines in the segments that hold it; a miss parses nothing. The set merges the
+  index as a stream and lists at most the recorder's trace bound of the newest traces on disk,
+  saying how many more there are (`LogScan::traces_not_listed`, JSON `notListed`); each can
+  still be read by its id. A caller with no principal who cannot read every trace is answered
+  an empty listing from disk with nothing merged, and is never served a trace from disk,
+  ownerless ones included; an owner's listing merges only their own entries. Only a caller
+  with a principal, `urn:cap:log:trace:record` or `urn:cap:log:trace:read` can cause a segment
+  file to be parsed; any other caller is served the index when it is current and is otherwise
+  told the log was not read for it.
   `TraceRecorder::indexed_on_disk` counts the index's entries.
 
 ### Added
