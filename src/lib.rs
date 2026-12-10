@@ -174,6 +174,7 @@ pub mod retention;
 mod segment_body;
 pub mod segments;
 mod tool_call;
+pub mod trace;
 pub mod tracer;
 mod vocabulary;
 mod writer;
@@ -221,6 +222,22 @@ pub use tool_call::{
     Session, ToolCall, ToolCallError, ToolCallLog, ToolOutcome, MAX_SESSION_LEN, MAX_TOOL_TEXT,
     TOOL_NS,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use trace::{scan_directory, traces_in_directory};
+
+/// Whether a face of a trace, or a quoted error, hides this character: the one
+/// decision the outline, the Turtle and the JSON share.
+pub fn is_hidden_char(c: char) -> bool {
+    line::is_hidden(c)
+}
+pub use trace::{
+    trace_space, traces_in_segments, ArgumentsSeen, LogScan, Origin, RecordedSpan, RecordedTrace,
+    SpanStatus, TraceBound, TraceByIdEndpoint, TraceDiffEndpoint, TracePartitionEndpoint,
+    TraceRecorder, TraceSetEndpoint, TraceSpanEndpoint, CAP_TRACE_READ, CAP_TRACE_RECORD,
+    DEFAULT_MAX_SPANS, DEFAULT_MAX_TRACES, DEFAULT_MAX_TRACE_BYTES, DEPENDS_ON_NOTE,
+    KEPT_NOTE_KEYS, TRACE_DIFF_IRI, TRACE_ID_PREFIX, TRACE_ID_TEMPLATE, TRACE_IRI,
+    TRACE_PRINCIPAL_TEMPLATE, TRACE_SPAN_TEMPLATE, TRACE_TARGET_TEMPLATE, VERB_NOTE,
+};
 pub use tracer::{
     class_for, entry_for, entry_for_principal, principal_of, swap_entry, LogTracer, Principal,
     PrincipalError, ANONYMOUS_PRINCIPAL, DROP_REASONS, MAX_PRINCIPAL_LEN, NOT_RESOLVED_NOTES,
@@ -232,7 +249,7 @@ pub use vocabulary::{
     FAILED_KEY, LEVEL_CHANGE_CLASS, LEVEL_CHANGE_REJECTED_CLASS, LOG_KEY_NS, LOG_NS, MESSAGE_CLASS,
     NOT_RESOLVED_CLASS, ON_BEHALF_OF_PROPERTY, PRINCIPAL_KEY, PROCESS_START_CLASS,
     PROCESS_STOP_CLASS, PROV_NS, RESOLUTION_CLASS, ROTATION_CLASS, SESSION_KEY, SESSION_PROPERTY,
-    SWAP_CLASS, TOOL_CALL_CLASS, VOCABULARY_TTL, WARNING_CLASS,
+    SWAP_CLASS, TOOL_CALL_CLASS, TRACE_KEY, VOCABULARY_TTL, WARNING_CLASS,
 };
 pub use writer::{Closed, ClosureSink, LineSink, WriteError, Writer, WriterOptions};
 #[cfg(not(target_family = "wasm"))]

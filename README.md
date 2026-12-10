@@ -900,6 +900,81 @@ kernel.set_swap_observer(tracer.swap_observer()); // tracer: a LogTracer over th
   silently. With no segment open, nothing is written, as for any entry.
 * `log:Swap` is always-land, like `log:ConfigChange`: no level excludes it.
 
+## A recorded trace is a resource
+
+`Kernel::issue_traced` traces one resolution. `TraceRecorder` keeps it, recorded once and never
+rewritten, under names a caller can resolve. Bind `trace_space(recorder)` above
+`endpoints::space`, bind `ikigai_rdf::space()` for the diff, and call `recorder.attach(&kernel)`
+for the Sink.
+
+| Name | Verb | Floor | Answer |
+|---|---|---|---|
+| `urn:log:trace` | Source | none (owner rule) | the traces you may read, newest first: id, root target, start, duration, outcome, spans shown and withheld |
+| `urn:log:trace` | Sink, `target=` (or piped `content`), `verb=` | `urn:cap:log:trace:record` | resolves the target under the caller's own capability with tracing on, stores the trace, answers its id |
+| `urn:log:trace:id:{id}` | Source | none (owner rule) | one trace: `text/plain` outline, `text/turtle` PROV-O (cacheable), `application/json` |
+| `urn:log:trace:id:{id}:span:{n}` | Source | none (owner rule) | one span, its depth from the whole trace |
+| `urn:log:trace:target:{iri}` | Source | none (owner rule) | the traces whose root resolved `iri` |
+| `urn:log:trace:principal:{p}` | Source | `urn:cap:log:trace:read` | the traces `p` recorded |
+| `urn:log:trace:diff` | Source, `a=`, `b=` | none (owner rule) | what differs between two traces, ids, times and durations aside, computed by `urn:rdf:diff` |
+
+* **Who reads.** A caller reads the traces it recorded; `urn:cap:log:trace:read` reads any.
+  That owner rule is not a declared floor, since the owner needs no scope to read its own. A
+  span is shown only to a reader that holds every scope it ran under (an exclusion scope
+  counts when the reader carries the same one), and every answer says how many were withheld.
+* **Never recorded:** argument values, representation bytes, error messages. The root span
+  keeps the argument names and one digest keyed by the recorder's seed. Notes are kept by key
+  (`KEPT_NOTE_KEYS`), and a span's status is decided from its whole event, before any note is
+  dropped.
+* **Bounds say so.** A full recorder drops whole oldest traces, and the set says how many. A
+  trace past its span or byte bound says, in words, that it is incomplete and how many spans
+  it did not keep ("root not recorded", "depth unknown"). Worst case in memory at the
+  defaults: 256 traces × 262,144 accounted bytes = 67,108,864 bytes. The count is true because
+  every string a span keeps is bounded where it is kept: a note value or status string is cut at
+  512 bytes with `…`, and a scope is counted whole.
+* **On disk.** `LogTracer::with_trace(id)` as the recording's forward tracer writes `trace=<id>`
+  on every line, and `TraceRecorder::with_log(handle)` reads a trace back from those lines
+  behind the same names after a restart. A recording made through the Sink on a recorder made
+  `with_log` writes its `trace=` lines there itself, stamped by the kernel's clock, **when the
+  log is open and its level includes them**: a resolution is written from level `debug`, a cache
+  hit from level `trace`, and a capability denial at every level, past the span bound too (a
+  recording hides no denial the host's log would hold). On a kernel with no clock or a log that
+  is not open it stays in memory only. Otherwise the Sink counts each line as it forwards it and
+  says only what is true: how many spans were not written and why (level below `debug`, cache
+  hits below `trace`, the log closed while the target ran), how many of the kept spans were
+  written, and how many lines past the bound were written all the same. On wasm32 there is no log file to write to: the Sink counts nothing
+  and says nothing about lines. A span past the recorder's span or byte bound is neither kept
+  nor written, except a denial. The log does not record that a cache hit was left out: a trace
+  read back from a log at level `debug` shows its other spans, with nothing said of the missing
+  hit. A trace read back without its root span says so in every face, the JSON's `incomplete`
+  included.
+* **What a read-back costs.** A read of one trace parses only the log lines holding its id, and
+  its page counts the unparsable lines among those. A miss (an id that does not exist, or one
+  the caller may not read) then parses every line naming a trace, so every miss costs the same
+  and answers the same bytes, with the whole log's unparsable count. A `.log` file in the
+  directory that does not begin with the log's format line is not a segment and is ignored; an
+  empty one is a segment being made and is not counted.
+* **A shortened read-back says so.** The read-back reads at most 64 MiB of segments
+  (`with_scan_bound` lowers it) and no segment over 16 MiB. Whatever it did not read is stated
+  in every face (outline, JSON `leftOut` and `logNotRead`, Turtle `log:leftOut`, the set and a
+  not-found answer): how many segments and bytes, and why. So is what assembly left out: a line
+  whose own columns are out of order or name no span, a repeated span id, and spans whose
+  parent links form a cycle, each counted with its reason. `log:incomplete` is true for any of
+  these, as for a trace past its own bound.
+* **`verb=` on the Sink performs the request.** `verb=sink` and `verb=delete` run the write or
+  the delete with no content and no arguments, under the caller's capability; recording is
+  not a dry run. **`note-<key>`:** a note an endpoint writes under one of the log's own column
+  names (`trace`, `span`, `parent`, `dur`, `cap`, `worker`, `principal`, `seq`) is written as
+  `note-<key>`, so it cannot pass for the column. **Two spans with one id:** the one placed
+  first in tree order is kept, and the outline says so.
+* **Cost, measured.** `cargo test --release --test trace_cost -- --ignored --nocapture` on an
+  11th Gen Intel Core i7-11800H: a three-span resolution took 3.46 µs unrecorded and 7.37 µs
+  recorded, 3.91 µs more (about 1.3 µs a span). Nothing is installed ambiently: a resolution
+  that is not recorded pays nothing.
+* **Upgrade.** `trace=` is a new column on new lines. A segment written by any older release
+  reads and verifies as before (`tests/upgrade.rs`, one fixture per release under
+  `tests/fixtures/older/`). Releases 0.9.2, 0.12.0 and 0.15.1 verify a 0.15.2 segment and keep
+  `trace=` as an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`).
+
 ## One dial, and a floor it cannot reach
 
 The verbosity level is a **vocabulary fact**: `log:rank` orders the ladder,

@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-log"
-version = "0.16.0"
+version = "0.16.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The line grammar and RDF vocabulary of the ikigai log: greppable one-line entries (`<ISO-8601 Z> <class CURIE> <subject IRI> key=value…`) that transrept mechanically into PROV-O-aligned Turtle. The key→property→range mapping and the per-class verbosity threshold are declared in the vocabulary graph, not in code, so a module extends both with `rdfs:subClassOf` and needs no change here."
@@ -18,6 +18,8 @@ rust-version = "1.89"
 [dependencies]
 # Core 0.5.11: the swappable space and its swap observer (`Kernel::set_swap_observer`).
 ikigai-core = "0.5.11"
+# The JSON face of a recorded trace, serialized rather than hand-escaped.
+serde_json = "1"
 
 # The read endpoints are `Endpoint` impls rather than `FnEndpoint` closures —
 # they carry a vocabulary and a handle — and `Endpoint::invoke` is `async_trait`.
@@ -102,3 +104,7 @@ ikigai-store = "0.7.1"
 # the other way round: what the previous release wrote must still verify and lift here.
 # Dev-only, and a registry version: never a path or a git dependency.
 ikigai-log-prev = { package = "ikigai-log", version = "=0.15.1" }
+# `urn:log:trace:diff` composes `urn:rdf:diff` through the kernel and depends on no RDF
+# space at runtime; the tests bind the real one. No cycle: ikigai-rdf does not depend on
+# this crate. Dev-only.
+ikigai-rdf = "0.7.0"

@@ -835,7 +835,7 @@ fn locate(directory: &Path, tail: &str, iri: &str) -> Option<PathBuf> {
 #[cfg(not(target_family = "wasm"))]
 /// Every readable segment in `directory`, as `(IRI, path)`, ordered by IRI —
 /// which is chronological within an instance, because the stamp sorts lexically.
-fn segment_files(directory: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn segment_files(directory: &Path) -> Vec<(String, PathBuf)> {
     // ambient: fs: lists the log's own segment directory
     #[allow(clippy::disallowed_methods)]
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -849,6 +849,58 @@ fn segment_files(directory: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     found.sort();
     found
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// [`segment_files`] and, from the SAME listing, how many `.log` files are a
+/// segment of this format cut inside its header: they begin with the format
+/// line (or a piece of it) and their header does not read. A file of zero
+/// bytes is a segment still being made (the writer creates the file, then
+/// writes its whole header in one write) and is not counted; a file that does
+/// not begin with the format line is not a segment of any log and is ignored.
+pub(crate) fn segment_listing(directory: &Path) -> (Vec<(String, PathBuf)>, usize) {
+    // ambient: fs: lists the log's own segment directory
+    #[allow(clippy::disallowed_methods)]
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (Vec::new(), 0);
+    };
+    let mut found = Vec::new();
+    let mut cut = 0;
+    for path in entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == SEGMENT_EXTENSION))
+    {
+        // The first bytes BEFORE the header: a file grows only, and its header
+        // is one write, so once any byte is there the whole header is. Read
+        // the other way round, a header read while the file was empty and
+        // bytes read after it landed would call a segment being made cut.
+        let mut head = [0u8; 16];
+        // ambient: fs: reads the first bytes of one of the log's own segment files
+        #[allow(clippy::disallowed_methods)]
+        let read = std::fs::File::open(&path)
+            .and_then(|mut f| f.read(&mut head))
+            .unwrap_or(0);
+        if read == 0 {
+            continue;
+        }
+        if let Some(name) = header_name(&path) {
+            found.push((name, path));
+            continue;
+        }
+        let prefix = crate::line::VERSION_PREFIX.as_bytes();
+        let head = &head[..read];
+        let ours = if head.len() >= prefix.len() {
+            head.starts_with(prefix)
+        } else {
+            prefix.starts_with(head)
+        };
+        if ours {
+            cut += 1;
+        }
+    }
+    found.sort();
+    (found, cut)
 }
 
 #[cfg(not(target_family = "wasm"))]

@@ -66,6 +66,9 @@ pub const LOG_NS: &str = "https://ikigai-rs.dev/ns/log#";
 /// ```
 pub const LOG_KEY_NS: &str = "https://ikigai-rs.dev/ns/log/key#";
 
+/// The `trace=` column: the id of the recorded trace a line belongs to.
+pub const TRACE_KEY: &str = "trace";
+
 /// The vocabulary source, embedded so the table and its documentation cannot
 /// drift apart: there is only one artifact.
 pub const VOCABULARY_TTL: &str = include_str!("vocabulary.ttl");

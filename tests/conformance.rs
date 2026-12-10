@@ -852,3 +852,116 @@ fn signature_vocabulary_checks_signed_seals_and_rejects_unknown_terms() {
         }
     }
 }
+
+/// The trace space (ledger #4774) walked on its own: the set (Source and
+/// Sink), one trace, one span, both partitions and the diff, over a recorder
+/// holding one trace, with `urn:rdf:diff` and a target for the Sink bound
+/// beside it. Instance-built (it takes the host's recorder), so host-named.
+#[test]
+fn the_trace_space_conforms() {
+    use ikigai_log::{trace_space, TraceRecorder, CAP_TRACE_READ};
+    let recorder = Arc::new(TraceRecorder::new([42; 32]));
+    let trace_only = Arc::new(trace_space(recorder.clone()));
+    let leaf = ikigai_core::FnEndpoint::new("conformance-leaf", |_| {
+        Ok(Representation::new(
+            ikigai_core::ReprType::new("text/plain"),
+            b"leaf".to_vec(),
+        ))
+    })
+    .with_description(
+        ikigai_core::Description::new("conformance-leaf")
+            .title("A leaf to record")
+            .summary("answers leaf")
+            .action(
+                ikigai_core::ActionSpec::new(Verb::Source)
+                    .summary("leaf")
+                    .output("text/plain")
+                    .fails(ikigai_core::FailureClass::Permanent),
+            ),
+    );
+    let space = Arc::new(
+        trace_space(recorder.clone())
+            .bind(ikigai_core::Exact::new("urn:conformance:leaf"), leaf)
+            .bind(
+                ikigai_core::Exact::new("urn:rdf:diff"),
+                RdfDiff(Kernel::new(Arc::new(ikigai_rdf::space()))),
+            ),
+    );
+    let kernel = Arc::new(Kernel::new(space.clone()).with_clock(Arc::new(Fixed(T0))));
+    recorder.attach(&kernel);
+    let owner = Capability::root();
+    let (id, _) = futures::executor::block_on(recorder.record(
+        &kernel,
+        request(Verb::Source, "urn:conformance:leaf", &[]),
+        &owner,
+        None,
+    ));
+    let suite = Suite::new()
+        .checks(Checks::all())
+        .namespace(LOG_NS)
+        .fixture(Fixture::new("log-trace-id", Verb::Source).binding("id", &id))
+        .fixture(
+            Fixture::new("log-trace-span", Verb::Source)
+                .binding("id", &id)
+                .binding("n", "0"),
+        )
+        .fixture(
+            Fixture::new("log-trace-target", Verb::Source).binding("iri", "urn:conformance:leaf"),
+        )
+        .fixture(
+            Fixture::new("log-trace-principal", Verb::Source).binding("p", "urn:agent:conformance"),
+        )
+        .fixture(
+            Fixture::new("log-trace-diff", Verb::Source)
+                .arg("a", &id)
+                .arg("b", &id),
+        )
+        .fixture(
+            Fixture::new("log-trace", Verb::Sink)
+                .arg("content", "urn:conformance:leaf")
+                .arg("verb", "source"),
+        )
+        .fixture(
+            Fixture::new("rdf-diff", Verb::Source)
+                .arg(
+                    "content",
+                    "<urn:x:a> a <http://www.w3.org/ns/prov#Activity> .",
+                )
+                .arg("with", "<urn:x:b> a <http://www.w3.org/ns/prov#Activity> ."),
+        )
+        .pure("rdf-diff")
+        .host_named_space("ikigai_log::trace_space(recorder)", trace_only)
+        .body_space(space.clone());
+    let report = suite.run_blocking(&kernel);
+    eprintln!("[trace space]\n{report}");
+    assert!(report.is_clean(), "{report}");
+    let _ = CAP_TRACE_READ;
+}
+
+/// `urn:rdf:diff`, answered by ikigai-rdf's own space.
+struct RdfDiff(Kernel);
+
+#[async_trait::async_trait]
+impl ikigai_core::Endpoint for RdfDiff {
+    async fn invoke(
+        &self,
+        inv: &ikigai_core::Invocation<'_>,
+    ) -> ikigai_core::Result<Representation> {
+        self.0.issue(inv.request.clone(), &Capability::root()).await
+    }
+    fn name(&self) -> &str {
+        "rdf-diff"
+    }
+    fn describe(&self) -> ikigai_core::Description {
+        ikigai_core::Description::new("rdf-diff")
+            .title("Graph difference")
+            .summary("ikigai-rdf's urn:rdf:diff, through its own kernel")
+            .action(
+                ikigai_core::ActionSpec::new(Verb::Source)
+                    .summary("the triples on one side only")
+                    .open_arguments("content, with and mode, as urn:rdf:diff reads them")
+                    .output("text/turtle")
+                    .fails(ikigai_core::FailureClass::Permanent),
+            )
+    }
+}

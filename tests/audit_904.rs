@@ -695,17 +695,16 @@ fn r4b_a_caller_cannot_restate_reserved_columns() {
         "configured=urn:ikigai:instance:other",
         "next=urn:log:bug:seg:2030-01-01T00-00-00Z",
         "dur=1 cap=urn:cap:fs",
+        "trace=0123456789abcdef",
+        "span=7",
+        "parent=1",
+        "dur=12",
     ] {
         let wrote = sink_as(&k, &[("msg", "x"), ("fields", fields)], &only_write);
         assert!(refused_as_argument(&wrote, "fields"), "{fields}: {wrote:?}");
     }
     // Ordinary columns still land, repeated keys included.
-    let wrote = sink_as(
-        &k,
-        &[("msg", "x"), ("fields", "span=7 dur=12 tag=a tag=b")],
-        &only_write,
-    )
-    .unwrap();
+    let wrote = sink_as(&k, &[("msg", "x"), ("fields", "tag=a tag=b")], &only_write).unwrap();
     assert!(wrote.ends_with(":2"), "{wrote}");
     handle.close(at(T0 + 1)).unwrap();
     let text = std::fs::read_to_string(&segment_files(dir.path())[0]).unwrap();

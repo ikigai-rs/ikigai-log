@@ -513,3 +513,25 @@ fn endpoint_answers_show_a_requested_name_escaped() {
         assert!(message.contains("x\\u{202e}y"), "{message}");
     }
 }
+
+/// A quoted name in an error escapes a zero-width joiner too (`line::shown`,
+/// widened in 0.15.2 to every character that hides text): fails if the
+/// error's quoting is narrowed back to the controls and bidi marks.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn an_error_shows_a_zero_width_joiner_escaped() {
+    use futures::executor::block_on;
+    use ikigai_core::{Capability, Iri, Request, Verb};
+
+    let (kernel, directory) = unopened_log();
+    let missing = Request::new(
+        Verb::Source,
+        Iri::parse("urn:log:x\u{200d}y:2023-11-14T22-13-20Z").unwrap(),
+    );
+    let refused = block_on(kernel.issue(missing, &Capability::root()))
+        .expect_err("no such segment")
+        .to_string();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(!refused.contains('\u{200d}'), "{refused:?}");
+    assert!(refused.contains("x\\u{200d}y"), "{refused}");
+}

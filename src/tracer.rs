@@ -550,6 +550,10 @@ pub struct LogTracer {
     /// different fact from work done for an unknown principal and is kept
     /// distinct by writing no column rather than an empty one.
     principal: Option<Principal>,
+    /// The id of the recorded trace this tracer's entries belong to, written as
+    /// `trace=` on every line. `None` writes no column, as every release before
+    /// 0.15.2 did.
+    trace: Option<String>,
 }
 
 impl LogTracer {
@@ -565,6 +569,7 @@ impl LogTracer {
             clock,
             drops: Arc::new(Drops::default()),
             principal: None,
+            trace: None,
         }
     }
 
@@ -595,7 +600,18 @@ impl LogTracer {
             clock: Arc::clone(&self.clock),
             drops: Arc::clone(&self.drops),
             principal,
+            trace: self.trace.clone(),
         }
+    }
+
+    /// This tracer, writing `trace=<id>` on every entry: the id
+    /// [`TraceRecorder`](crate::TraceRecorder) gave a recorded resolution, so the
+    /// lines on disk and the trace in memory join on one column. Pass it as the
+    /// `forward` tracer of [`TraceRecorder::record`](crate::TraceRecorder::record).
+    pub fn with_trace(&self, id: impl Into<String>) -> LogTracer {
+        let mut tracer = self.derive(self.principal.clone());
+        tracer.trace = Some(id.into());
+        tracer
     }
 
     /// Who this tracer attributes its entries to when the capability names no
@@ -738,12 +754,11 @@ impl LogTracer {
         if !self.handle.emits(class) {
             return;
         }
-        match self.handle.write(entry_for_principal(
-            &event,
-            class,
-            now,
-            self.principal.as_ref(),
-        )) {
+        let mut entry = entry_for_principal(&event, class, now, self.principal.as_ref());
+        if let Some(trace) = &self.trace {
+            entry = entry.with(crate::vocabulary::TRACE_KEY, trace.as_str());
+        }
+        match self.handle.write(entry) {
             Ok(_) => {}
             Err(crate::WriteError::Render(_)) => self.drop_one(DROP_UNWRITABLE),
             Err(_) => self.drop_one(DROP_WRITE_FAILED),
@@ -978,7 +993,29 @@ pub fn entry_for_principal(
     for (key, value) in &event.notes {
         // The kernel's note key IS the log's column, so the denial mapping is
         // identity rather than a translation with two spellings to keep in step.
-        entry = entry.with(key.clone(), value.clone());
+        //
+        // An ENDPOINT may write a note under any key, so a note whose key is one
+        // of the log's own columns is renamed `note-<key>`: otherwise it would be
+        // a second `trace=`, `principal=` or `cap=` on the line and a reader that
+        // takes the first would trust an endpoint over the tracer.
+        if LOG_OWN_COLUMNS.contains(&key.as_str()) {
+            entry = entry.with(format!("note-{key}"), value.clone());
+        } else {
+            entry = entry.with(key.clone(), value.clone());
+        }
     }
     entry
 }
+
+/// The columns the log writes itself on a traced line, which an endpoint's note
+/// can never be: a note under one of these keys is written as `note-<key>`.
+pub const LOG_OWN_COLUMNS: [&str; 8] = [
+    "trace",
+    "span",
+    "parent",
+    "dur",
+    "cap",
+    "worker",
+    PRINCIPAL_KEY,
+    "seq",
+];

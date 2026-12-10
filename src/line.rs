@@ -42,7 +42,7 @@ use std::fmt;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The first line of a segment, minus the version number.
-const VERSION_PREFIX: &str = "# ikigai-log v";
+pub(crate) const VERSION_PREFIX: &str = "# ikigai-log v";
 
 /// The `#seal` line's marker, chosen so a seal reads as a comment to anything
 /// that does not know the format and greps as `^#seal` to anything that does.
@@ -157,7 +157,9 @@ pub(crate) fn shown(text: &str) -> Shown<'_> {
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for c in self.0.chars() {
-            if !write_escape(f, c)? {
+            if is_hidden(c) && !needs_escape(c) {
+                write!(f, "{}", c.escape_unicode())?;
+            } else if !write_escape(f, c)? {
                 fmt::Write::write_char(f, c)?;
             }
         }
@@ -337,6 +339,21 @@ fn is_key(k: &str) -> bool {
 /// always written as escapes.
 fn needs_escape(c: char) -> bool {
     c.is_control() || c == '\u{2028}' || c == '\u{2029}' || is_bidi_format(c)
+}
+
+/// Whether a NON-ASCII character is one a reader must not be handed raw: the
+/// characters [`needs_escape`] decides (C1 controls, the line and paragraph
+/// separators, the bidirectional formatting characters) and those that hide
+/// text without changing a line (the Arabic letter mark, the zero-width
+/// characters and joiners, word joiners and invisible operators, the byte
+/// order mark). The ONE place that decides what a face of a trace or a quoted
+/// error hides: the outline, the Turtle and the JSON all ask it.
+pub(crate) fn is_hidden(c: char) -> bool {
+    !c.is_ascii()
+        && (needs_escape(c)
+            || matches!(c,
+                '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}' | '\u{feff}'))
 }
 
 /// Whether `s` can be written in an IRI column: [`is_iri`], and nothing that
