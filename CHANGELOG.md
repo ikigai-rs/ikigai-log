@@ -42,6 +42,13 @@ with the first release that changes a public name.
 
 ### Changed
 
+- **An endpoint's free-text trace note is no longer written to disk as text** (ledger #4852).
+  `LogTracer` wrote every `Invocation::trace_note` value verbatim, so request data an endpoint
+  put in a note (a path, an argument, a user's input) landed in a segment that outlives the
+  request. A note under a key that is neither one of core's (`CORE_NOTES`) nor declared by the
+  segment's vocabulary (`log:keyName`) is now written as `key=sha256:<64 hex>`. To keep an
+  endpoint's note as text, declare its key with `Vocabulary::extend`. New: `persisted_note`,
+  `CORE_NOTES`. Older segments that hold note text verify and lift unchanged.
 - `log:verb` has domain `log:Entry`, not `log:Access`: ikigai-core 0.5.11 writes a `verb=`
   column on the kernel's own entries, and the narrower domain would have typed each of them a
   door request. No line changes shape.
@@ -56,6 +63,9 @@ with the first release that changes a public name.
   existing line changes shape. A reader on 0.15.1 meeting a `log:Swap` line verifies the
   segment and lifts the line as a generic entry typed `log:Swap`, with its columns as
   undeclared keys; it neither skips nor refuses it.
+- A tool that greps segments for an endpoint's note text finds `sha256:` digests in new
+  lines. Hash the text you look for, or declare the note's key in the vocabulary you open the
+  segment with to keep it as text.
 
 ### Downgrading
 

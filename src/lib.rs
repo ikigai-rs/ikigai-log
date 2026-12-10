@@ -222,8 +222,9 @@ pub use tool_call::{
     TOOL_NS,
 };
 pub use tracer::{
-    class_for, entry_for, entry_for_principal, principal_of, swap_entry, LogTracer, Principal,
-    PrincipalError, ANONYMOUS_PRINCIPAL, DROP_REASONS, MAX_PRINCIPAL_LEN, NOT_RESOLVED_NOTES,
+    class_for, entry_for, entry_for_principal, persisted_note, principal_of, swap_entry, LogTracer,
+    Principal, PrincipalError, ANONYMOUS_PRINCIPAL, CORE_NOTES, DROP_REASONS, MAX_PRINCIPAL_LEN,
+    NOT_RESOLVED_NOTES,
 };
 pub use vocabulary::{
     ClassDef, KeyDef, VocabError, Vocabulary, ACCESS_CLASS, CACHE_HIT_CLASS,

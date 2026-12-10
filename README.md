@@ -588,6 +588,13 @@ later.
 
 The mapping is nearly one-to-one, and two pieces of it are load-bearing:
 
+* **An endpoint's own note is kept as a digest, not as text.** An endpoint's
+  `Invocation::trace_note` value is free text and can carry request data (a
+  path, an argument, a user's input), and a segment outlives the request. A
+  note under a key that neither core nor the segment's vocabulary declares is
+  written `key=sha256:<64 hex>`; declare the key (`Vocabulary::extend`) to keep
+  its values as text. A digest of a short value can be confirmed by hashing a
+  guess, so keep secrets out of notes. See `persisted_note`.
 * **A cache hit is a CLASS, not a column.** `log:CacheHit` is
   `rdfs:subClassOf log:Resolution` at `log:minLevel log:trace`, because a class is
   what the dial can exclude and a boolean could not be.

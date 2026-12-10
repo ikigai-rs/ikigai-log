@@ -682,6 +682,13 @@ impl LogHandle {
         self.state.lock().expect("log state").writer.is_some()
     }
 
+    /// The vocabulary the open segment was opened with, or `None` when nothing is
+    /// open. [`crate::LogTracer`] reads it to tell a declared note key from an
+    /// endpoint's free text (ledger #4852).
+    pub(crate) fn open_vocabulary(&self) -> Option<Arc<Vocabulary>> {
+        self.state.lock().expect("log state").vocabulary.clone()
+    }
+
     /// Whether an entry of `class_iri` would land right now: a segment is open
     /// **and** its level includes the class. `false` for both reasons at once,
     /// which is exactly what a caller deciding whether to BUILD an entry wants

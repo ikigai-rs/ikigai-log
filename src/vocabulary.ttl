@@ -251,6 +251,13 @@ log:waitMs a rdf:Property ;
 # noise by construction (ledger #1103). Every domain is log:Entry: a note rides
 # on whatever event the kernel attaches it to, refusals included, and a
 # narrower rdfs:domain would type those into a family they are not in.
+#
+# An endpoint's own note (Invocation::trace_note) under a key neither core nor
+# this vocabulary names is free text that can carry request data, so LogTracer
+# writes its value as `sha256:` and 64 hex digits, never the text (ledger #4852;
+# `persisted_note` in src/tracer.rs). Declaring a key here, or in a host's
+# extension, states that its values are fit to keep, and they are kept as text.
+# A digest of a short, guessable value can be confirmed by hashing a guess.
 
 log:NotResolved a rdfs:Class ;
     rdfs:subClassOf log:Entry ;
