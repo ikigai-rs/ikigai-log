@@ -1252,9 +1252,6 @@ fn a_trace_is_read_back_from_the_log_on_disk() {
     let second = Arc::new(TraceRecorder::new(seed(99)).with_log(handle.clone()));
     let k2 = self::kernel(second.clone());
     let iri = format!("urn:log:trace:id:{id}");
-    // The log on disk is read for a reader of every trace; the owner is then
-    // served the kept scan.
-    read(&k2, "urn:log:trace", None, &Capability::root()).unwrap();
     let outline = read(&k2, &iri, None, &alice).expect("the owner reads it back");
     assert!(
         outline.contains("read back from the log on disk"),
@@ -1351,7 +1348,6 @@ fn a_note_under_a_log_column_cannot_change_owner_or_trace_on_read_back() {
 
     let second = Arc::new(TraceRecorder::new(seed(99)).with_log(handle.clone()));
     let k2 = self::kernel(second.clone());
-    read(&k2, "urn:log:trace", None, &Capability::root()).unwrap();
     let disk = |id: &str, who: &Capability| {
         read(
             &k2,
@@ -1551,7 +1547,7 @@ fn sink_target(target: &str) -> Request {
 /// Eight pending recordings fill the Sink; dropping them gives the slots back,
 /// so a ninth records. Fails if a slot is released only after the await.
 #[test]
-fn a_cancelled_recording_gives_its_slot_back() {
+fn a_canceled_recording_gives_its_slot_back() {
     use futures::task::{noop_waker, Context};
     use std::future::Future;
     let recorder = recorder();

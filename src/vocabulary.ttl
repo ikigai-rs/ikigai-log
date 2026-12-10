@@ -982,14 +982,14 @@ log:prevSeal a rdf:Property ;
 log:Trace a rdfs:Class ;
     rdfs:subClassOf prov:Bundle ;
     rdfs:label "Trace" ;
-    rdfs:comment "One recorded traced resolution, named urn:log:trace:id:{id}: the spans one Kernel::issue_traced call reported, recorded once and never rewritten. Each span is a prov:Activity linked to its parent by prov:wasInformedBy. A trace shorter than what was written says so with log:incomplete true and one log:leftOut sentence per cause: its span or byte bound, lines or spans left out on assembly (columns out of order, a repeated span id, a parent cycle), and segments the read-back of the log did not read. A reader is not shown spans it lacks the scopes of, and log:withheldSpans counts them." .
+    rdfs:comment "One recorded traced resolution, named urn:log:trace:id:{id}: the spans one Kernel::issue_traced call reported, recorded once and never rewritten. Each span is a prov:Activity linked to its parent by prov:wasInformedBy. A trace shorter than what was written says so with log:incomplete true and one log:leftOut sentence per cause: its span or byte bound (past which the root and the outer spans are kept and the inner ones left out and counted), lines or spans left out on assembly (columns out of order, a repeated span id, a parent cycle), and segments the read-back of the log did not read. A reader is not shown spans it lacks the scopes of, and log:withheldSpans counts them." .
 
 log:traceId a rdf:Property ;
     log:keyName "trace" ;
     rdfs:domain log:Entry ;
     rdfs:range xsd:string ;
     rdfs:label "traceId" ;
-    rdfs:comment "The id of the recorded trace this entry's resolution belongs to (urn:log:trace:id:{id}). Written only by a tracer recording a trace (ikigai-log 0.15.2); a line without it is an untraced resolution or one written by an older release, and an older reader reads the column as an undeclared key and keeps the rest of the line. A note an endpoint writes under one of the log's own column names (trace, span, parent, dur, cap, worker, principal, seq) is written as note-<key>, so a note can never pass for the column; the read-back takes the tracer's own columns by position and trusts no note." .
+    rdfs:comment "The id of the recorded trace this entry's resolution belongs to (urn:log:trace:id:{id}). Written only by a tracer recording a trace (ikigai-log 0.16.1); a line without it is an untraced resolution or one written by an older release, and an older reader reads the column as an undeclared key and keeps the rest of the line. A note an endpoint writes under one of the log's own column names (trace, span, parent, dur, cap, worker, principal, seq) is written as note-<key>, so a note can never pass for the column; the read-back takes the tracer's own columns by position and trusts no note." .
 
 log:dependsOn a rdf:Property ;
     log:keyName "depends-on" ;
@@ -1002,7 +1002,7 @@ log:incomplete a rdf:Property ;
     rdfs:domain log:Trace ;
     rdfs:range xsd:boolean ;
     rdfs:label "incomplete" ;
-    rdfs:comment "True when the trace is shorter than what was written: it reached its span or byte bound and stopped recording, lines or spans were left out when it was assembled, or the read-back of the log did not read every segment. log:leftOut says which, in words." .
+    rdfs:comment "True when the trace is shorter than what was written: it reached its span or byte bound, so inner spans were left out (the root and the outer spans are kept), lines or spans were left out when it was assembled, or the read-back of the log did not read every segment. log:leftOut says which, in words." .
 
 log:leftOut a rdf:Property ;
     rdfs:domain log:Trace ;

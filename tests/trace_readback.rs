@@ -413,8 +413,6 @@ fn a_recording_through_the_sink_reaches_the_log() {
         "{written}"
     );
     let (_, kernel) = reader_of(&dir.0, None);
-    // The log is read for a reader of every trace; alice is then served the scan.
-    read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
     let outline = read(&kernel, &format!("urn:log:trace:id:{id}"), None, &alice)
         .expect("alice reads her Sink recording back from the log");
     assert!(
@@ -703,8 +701,9 @@ fn a_not_found_answer_does_not_say_whether_the_id_exists() {
     let theirs = not_found_for(&kernel, &held, &bob);
     let unknown = not_found_for(&kernel, "no-such-id", &bob);
     assert_eq!(theirs, unknown);
+    // bob has a principal, so the log is read for him: to its bound.
     assert!(
-        theirs.contains("the log on disk was not read for you"),
+        theirs.contains("the read-back stops at 1 bytes of segments"),
         "{theirs}"
     );
     // Alice reads hers.
@@ -718,8 +717,6 @@ fn a_not_found_answer_does_not_say_whether_the_id_exists() {
     text.push_str("not an entry at all trace=carried-id\nnot an entry either trace=carried-id\n");
     std::fs::write(&path, text).unwrap();
     let (_, kernel) = reader_of(&dir.0, None);
-    // bob cannot make the host read the log; a reader of every trace does, once.
-    read(&kernel, "urn:log:trace", None, &Capability::root()).unwrap();
     let carried = not_found_for(&kernel, "carried-id", &bob);
     let unknown = not_found_for(&kernel, "unknown-id", &bob);
     let theirs = not_found_for(&kernel, &id, &bob);
@@ -988,9 +985,34 @@ fn the_byte_bound_read_back_keeps_the_root_and_says_what_was_left_out() {
     recorder.attach(&kernel);
     let answer = answer_of(&kernel, sink("urn:test:wide"), &Capability::root());
     let id = answer.lines().next().unwrap().to_string();
+    // The memory face: the collector held the recording to 1,500 bytes,
+    // root kept, and says so in every face.
+    let [memory, memory_json, memory_turtle, _, memory_set] = faces(&kernel, &id);
+    assert!(
+        memory.contains("depth 0: urn:test:wide") && memory.contains("outcome ok"),
+        "{memory}"
+    );
+    assert!(
+        memory.contains("incomplete: the trace reached its bound of 1500 bytes"),
+        "{memory}"
+    );
+    assert!(
+        memory_turtle.contains("log:incomplete true"),
+        "{memory_turtle}"
+    );
+    assert_json_says_incomplete(&memory_json, &memory_set, &id);
+    let shown = |outline: &str| {
+        outline
+            .lines()
+            .next()
+            .and_then(|l| l.split(": ").nth(1))
+            .map(str::to_string)
+            .unwrap()
+    };
     handle.close(Timestamp::from_millis(3_000)).unwrap();
     let fresh = reader_bounded(&dir.0, 1000, 1500);
     let [outline, json, turtle, _, _] = faces(&fresh, &id);
+    assert_eq!(shown(&memory), shown(&outline), "{memory}\n{outline}");
     assert!(
         outline.contains("depth 0: urn:test:wide") && outline.contains("outcome ok"),
         "{outline}"
@@ -1026,18 +1048,16 @@ fn the_diff_not_found_carries_the_scan_words() {
     assert!(own.contains("1 torn line"), "{own}");
 }
 
-/// A caller with no scopes cannot make the host read the log: it is told the
-/// log was not read for it. A reader of every trace makes the one scan, which
-/// is then kept for everyone until the set of segment files changes, and a new
-/// segment is seen by the next read.
+/// A caller with no scopes and no principal cannot make the host read the log:
+/// it is told the log was not read for it. A reader of every trace makes the
+/// one scan, whose index is then kept for everyone until a segment file
+/// changes, and a new segment is seen by the next read.
 #[test]
 fn a_scopeless_caller_causes_no_scan_and_a_new_segment_cuts_the_kept_one() {
     let dir = Scratch::new("scan-cache");
     let first = record_to_log(&dir.0, 1_000, 1, &Capability::root());
     let (_, kernel) = reader_of(&dir.0, None);
-    let nobody = Capability::scoped(["urn:cap:test:any"])
-        .with_principal("urn:agent:nobody")
-        .unwrap();
+    let nobody = Capability::scoped(["urn:cap:test:any"]);
     let said = "the log on disk was not read for you";
     for face in [None, Some("application/json")] {
         let set = read(&kernel, "urn:log:trace", face, &nobody).unwrap();
@@ -1114,4 +1134,133 @@ fn a_span_under_zero_scopes_is_for_the_root_alone_in_memory_and_on_disk() {
     on_disk.capability = None;
     assert!(!on_disk.readable_by(&reader));
     assert!(on_disk.readable_by(&Capability::root()));
+}
+
+/// Rework round 3, item 1: the owner reads their own trace back from disk with
+/// no read by a reader of every trace first, and again after a line is
+/// appended to the live segment; a caller with no principal and no scope still
+/// cannot make the host read the log.
+#[test]
+fn the_owner_reads_their_trace_from_disk_after_an_append_with_no_root_read() {
+    let dir = Scratch::new("owner-append");
+    let alice = Capability::scoped([CAP_TRACE_RECORD])
+        .with_principal("urn:agent:alice")
+        .unwrap();
+    let id = record_to_log(&dir.0, 1_000, 41, &alice);
+    let handle = open_log(&dir.0, 900_000);
+    let recorder = Arc::new(TraceRecorder::new([202; 32]).with_log(handle.clone()));
+    let kernel = kernel(recorder.clone());
+    let iri = format!("urn:log:trace:id:{id}");
+
+    let outline = read(&kernel, &iri, None, &alice).expect("the owner reads it, no root read");
+    assert!(
+        outline.contains("read back from the log on disk"),
+        "{outline}"
+    );
+    assert!(outline.contains("2 spans shown"), "{outline}");
+
+    // A line appended to the live segment changes the log; the owner still
+    // reads the trace back.
+    let log = LogTracer::new(handle.clone(), Arc::new(Fixed(900_100)));
+    let forward: &ikigai_log::trace::Forward =
+        &move |id: &str| -> Arc<dyn ikigai_core::Tracer> { Arc::new(log.with_trace(id)) };
+    let (other, result) = block_on(recorder.record(
+        &kernel,
+        source("urn:test:leaf", None),
+        &Capability::root(),
+        Some(forward),
+    ));
+    result.unwrap();
+    assert!(
+        std::fs::read_to_string(dir.segments().last().unwrap())
+            .unwrap()
+            .contains(&format!("trace={other}")),
+        "a line was appended to the live segment"
+    );
+    let outline = read(&kernel, &iri, None, &alice).expect("still read after the append");
+    assert!(outline.contains("2 spans shown"), "{outline}");
+    let set = read(&kernel, "urn:log:trace", None, &alice).unwrap();
+    assert!(set.contains(&id), "{set}");
+    assert!(!set.contains("was not read for you"), "{set}");
+
+    // A caller with no principal and no scope causes no read of the log.
+    let nobody = Capability::scoped(Vec::<String>::new());
+    let set = read(&kernel, "urn:log:trace", None, &nobody).unwrap();
+    assert!(!set.contains(&id), "{set}");
+    handle.close(Timestamp::from_millis(900_500)).unwrap();
+}
+
+/// `n` traces of `urn:test:parent` recorded into one fresh log in `dir`, the
+/// i-th at `at + 100 × i`: oldest first.
+fn record_many(dir: &std::path::Path, at: u64, n: u64, cap: &Capability) -> Vec<String> {
+    let handle = open_log(dir, at);
+    let recorder = Arc::new(TraceRecorder::new([77; 32]));
+    let kernel = kernel(recorder.clone());
+    let mut ids = Vec::new();
+    for i in 0..n {
+        let log = LogTracer::new(handle.clone(), Arc::new(Fixed(at + 100 * (i + 1))));
+        let forward: &ikigai_log::trace::Forward =
+            &move |id: &str| -> Arc<dyn ikigai_core::Tracer> { Arc::new(log.with_trace(id)) };
+        let (id, result) =
+            block_on(recorder.record(&kernel, source("urn:test:parent", None), cap, Some(forward)));
+        result.unwrap();
+        ids.push(id);
+    }
+    handle
+        .close(Timestamp::from_millis(at + 100 * (n + 2)))
+        .unwrap();
+    ids
+}
+
+/// Rework round 3, item 2: what is kept of the log on disk is bounded. The
+/// index holds one entry per trace id per segment, never the assembled
+/// traces; the set assembles at most the recorder's trace bound of the newest
+/// and says, in words and in JSON, how many more there are; each of those can
+/// still be read by its id.
+#[test]
+fn the_set_lists_at_most_the_trace_bound_from_disk_and_says_how_many_more() {
+    let dir = Scratch::new("not-listed");
+    let ids = record_many(&dir.0, 1_000, 5, &Capability::root());
+    let handle = open_log(&dir.0, 900_000);
+    let recorder = Arc::new(TraceRecorder::bounded([203; 32], 2, 64, 64 * 1024).with_log(handle));
+    let kernel = kernel(recorder.clone());
+    let root = Capability::root();
+
+    let set = read(&kernel, "urn:log:trace", None, &root).unwrap();
+    assert!(set.contains("2 traces you may read"), "{set}");
+    assert!(
+        set.contains(&ids[4]) && set.contains(&ids[3]),
+        "the newest two: {set}"
+    );
+    assert!(!set.contains(&ids[0]), "{set}");
+    assert!(
+        set.contains(
+            "3 older traces read back from the log are not listed: the set lists the newest 2 \
+             on disk; each can still be read by its id"
+        ),
+        "{set}"
+    );
+    let json = read(&kernel, "urn:log:trace", Some("application/json"), &root).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["notListed"], 3, "{json}");
+    assert_eq!(doc["traces"].as_array().unwrap().len(), 2, "{json}");
+    assert_eq!(
+        recorder.indexed_on_disk(),
+        5,
+        "one entry per trace in one segment"
+    );
+
+    // The oldest, not listed, is read by its id: the id-only parse.
+    let oldest = read(
+        &kernel,
+        &format!("urn:log:trace:id:{}", ids[0]),
+        None,
+        &root,
+    )
+    .unwrap();
+    assert!(oldest.contains("2 spans shown"), "{oldest}");
+    assert!(
+        oldest.contains("read back from the log on disk"),
+        "{oldest}"
+    );
 }

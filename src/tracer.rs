@@ -552,7 +552,7 @@ pub struct LogTracer {
     principal: Option<Principal>,
     /// The id of the recorded trace this tracer's entries belong to, written as
     /// `trace=` on every line. `None` writes no column, as every release before
-    /// 0.15.2 did.
+    /// 0.16.1 did.
     trace: Option<String>,
 }
 

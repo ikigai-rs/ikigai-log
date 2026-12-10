@@ -20,8 +20,15 @@ with the first release that changes a public name.
 - Quoted values in every error and in the verify report (`line::shown`, used by `chain`,
   `access`, `segments` and `graph`) now also escape the zero-width characters and joiners,
   word joiners and invisible operators, the Arabic letter mark and the byte order mark.
-- A found read of one trace parses only its id's lines; every miss does the same one further
-  scan of the whole log.
+- The read-back of the log keeps an index of trace ids per segment file (about 48 bytes a
+  trace, never the assembled traces), reparsing only a segment file that is new or changed. A
+  found read parses only its id's lines in the segments that hold it; a miss parses nothing.
+  The set lists at most the recorder's trace bound of the newest traces on disk and says how
+  many more there are (`LogScan::traces_not_listed`, JSON `notListed`); each can still be read
+  by its id. Only a caller with a principal, `urn:cap:log:trace:record` or
+  `urn:cap:log:trace:read` can cause a segment file to be parsed; any other caller is served
+  the index when it is current and is otherwise told the log was not read for it.
+  `TraceRecorder::indexed_on_disk` counts the index's entries.
 
 ### Added
 
@@ -45,15 +52,15 @@ with the first release that changes a public name.
 - A recording through the Sink on a recorder made `with_log` writes its `trace=` lines to the
   log, stamped by the kernel's clock, when the log is open and its level includes them
   (resolutions from `debug`, cache hits from `trace`); otherwise the answer says which of these
-  kept it in memory only. A span past the recorder's bound is not written either. An empty
-  `content` beside `target=` is no content.
-- Rework (ledger #4774): the scan of the log is kept until the segment files change, and only
-  a reader of every trace can cause one (others are told it was not read for them); a trace past
-  its bound keeps its root and outer spans, and the host's log is never shortened by it; a torn
-  last line is said only of the traces in its segment; a span under zero scopes is root-only in
-  memory and on read-back; the recorder asks for dependency notes (`wants_dependencies`).
-  `Lines::kept` is now `Lines::spans` and `written_past_bound` is gone. New vocabulary terms are
-  listed below, and need a `/ns/log` deploy.
+  kept it in memory only. The span and byte bounds are on the recording only: the host's log
+  gets every line of a recorded request. An empty `content` beside `target=` is no content.
+- A trace past its span or byte bound keeps its root and its outer spans (those with the
+  greatest subtree height) and leaves out the inner ones, counted and said in words.
+- A torn last line is said only of the traces with a line in its segment.
+- A span that ran under zero scopes is shown only to a reader holding every scope (root), in
+  memory and on read-back alike.
+- A recording asks the kernel for dependency notes (`wants_dependencies`), so a recorded
+  request writes `depends-on=` columns to the host's log.
 - A torn last line (a segment's last line with no newline) is left out of the traces in its
   segment and said; a not-found answer is the same for an id that is not readable and one that does not
   exist; `with_scan_bound(0)` is refused and the sentence names the bound in force.
@@ -61,8 +68,8 @@ with the first release that changes a public name.
   `\uXXXX`.
 - Vocabulary terms: `log:Trace`, `log:traceId` (`trace=`), `log:dependsOn` (`depends-on`,
   range `rdfs:Resource`), `log:incomplete`, `log:leftOut`, `log:withheldSpans`, `log:hasSpan`,
-  `log:traceOutcome`, `log:argumentName`, `log:argumentsDigest`. `log:verb` widens its domain
-  from `log:Access` to `log:Entry`. The published namespace needs a manual deploy.
+  `log:traceOutcome`, `log:argumentName`, `log:argumentsDigest`. The published namespace needs
+  a manual deploy.
 
 ### Upgrade
 
@@ -70,8 +77,9 @@ with the first release that changes a public name.
   `dur`, `cap`, `worker`, `principal`, `seq`) is written as `note-<key>`; `urn:log:write` refuses
   `trace`, `span`, `parent` and `dur` as it does `seq`.
 - `trace=` is a new column on new lines only. A segment written by an older release reads and
-  verifies exactly as before (`tests/upgrade.rs`, fixtures from 0.9.2, 0.12.0 and 0.15.1). An
-  older reader (0.9.2, 0.12.0 and 0.15.1, run) verifies a 0.15.2 segment and reads `trace=` as
+  verifies exactly as before (`tests/upgrade.rs`, fixtures from 0.9.2, 0.12.0, 0.15.1 and
+  0.16.0). An older reader (0.16.0, 0.15.1, 0.12.0 and 0.9.2, each run) verifies a 0.16.1
+  segment and reads `trace=` as
   an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`), keeping the rest of the
   line. A restart loses every trace the in-memory recorder held; the `trace=` lines stay on
   disk and `TraceRecorder::with_log` reads them back.

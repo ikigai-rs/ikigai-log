@@ -515,7 +515,7 @@ fn endpoint_answers_show_a_requested_name_escaped() {
 }
 
 /// A quoted name in an error escapes a zero-width joiner too (`line::shown`,
-/// widened in 0.15.2 to every character that hides text): fails if the
+/// widened in 0.16.1 to every character that hides text): fails if the
 /// error's quoting is narrowed back to the controls and bidi marks.
 #[cfg(not(target_family = "wasm"))]
 #[test]

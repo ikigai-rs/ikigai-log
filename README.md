@@ -928,7 +928,8 @@ for the Sink.
 * **Bounds say so.** A full recorder drops whole oldest traces, and the set says how many. A
   trace past its span or byte bound says, in words, that it is incomplete and how many spans
   it left out. The bound is held to the OUTER spans: the root and the outer spans stay and the
-  innermost are left out and counted, on a live recording and on read-back alike. The bound is
+  innermost are left out and counted ("outer" is the greatest subtree height: a span with
+  deeper work under it is kept before a leaf), on a live recording and on read-back alike. The bound is
   on the recording only: the host's log keeps every line. Worst case in memory at the
   defaults: 256 traces × 262,144 accounted bytes = 67,108,864 bytes. The count is true because
   every string a span keeps is bounded where it is kept: a note value or status string is cut at
@@ -936,12 +937,25 @@ for the Sink.
   to `MAX_SCOPES_SHOWN` (16); the rest are counted, and every scope is still checked. A span
   that ran under no scope at all is for the root alone, in memory and read back. A span with
   no clock reading says "did not run" rather than a duration.
-* **Reading the log on disk.** The scan of the log is kept until the set of segment files
-  changes (a new segment, a rotation, retention, a line appended). Only a reader of every
-  trace (`urn:cap:log:trace:read`, or root) can cause a scan; any other caller is served the
-  kept scan when current and otherwise told "the log on disk was not read for you", so a caller
-  with no scopes cannot make the host read the log. A torn last line is said only of the traces
-  that have a line in the torn segment.
+* **Reading the log on disk.** The read-back keeps an index of the trace ids per segment file,
+  and parses a segment file again only when it is new or has changed (its size or time): a line
+  appended to the live segment reparses that segment alone, and a rotation or retention only
+  the files it made or removed. Only a caller that could own a trace on disk or read every
+  trace (a principal, `urn:cap:log:trace:record`, `urn:cap:log:trace:read`, or root) can cause
+  a segment file to be parsed, so an owner reads their own trace back with no other read first.
+  Any other caller is served the index when it is current and is otherwise told "the log on
+  disk was not read for you", so a caller with no principal and no scopes cannot make the host
+  read the log. A torn last line is said only of the traces that have a line in the torn
+  segment.
+* **What the read-back keeps.** Per segment file, one entry per trace id with a line in it: a
+  64-bit hash of the id keyed by the recorder's seed, the earliest start, the owner, the root's
+  target and where it first appears, 48 bytes with its key before the hash map's overhead, with each
+  segment's principals and root targets held once. The index is bounded by the 64 MiB scan
+  bound: it holds one entry per trace per segment read, and never an assembled trace. Measured
+  on a dense log (below), 378,725 entries raised the resident set by 18.8 MiB. Beside it, at most the
+  recorder's trace bound of assembled traces are kept (256 by default, each held to the
+  recorder's byte bound), so the worst case kept there is the same 64 MiB as the recorder's
+  own; an assembled trace is dropped when a segment file holding it changes.
 * **On disk.** `LogTracer::with_trace(id)` as the recording's forward tracer writes `trace=<id>`
   on every line, and `TraceRecorder::with_log(handle)` reads a trace back from those lines
   behind the same names after a restart. A recording made through the Sink on a recorder made
@@ -956,10 +970,19 @@ for the Sink.
   and says nothing about lines. A span past the recorder's span or byte bound is written all the same: the bound is on the recording only. The log does not record that a cache hit was left out: a trace
   read back from a log at level `debug` shows its other spans, with nothing said of the missing
   hit. A trace read back whose root line is not in the log says so in every face.
-* **What a read-back costs.** A read parses the log once, kept as above; and
-  its page counts the unparsable lines among those. A miss (an id that does not exist, or one
-  the caller may not read) then parses every line naming a trace, so every miss costs the same
-  and answers the same bytes, with the whole log's unparsable count. A `.log` file in the
+* **What a read-back costs.** The first read parses every segment file once to build the
+  index, and counts the unparsable lines among those; after that only a new or changed file
+  is parsed. A found read then parses only the lines holding its id, in only the segment files
+  that hold it. A miss (an id that does not exist, or one the caller may not read) parses
+  nothing more and answers the same bytes either way, with the whole log's unparsable count.
+  The set and its partitions assemble at most the recorder's trace bound of the newest traces on
+  disk and say how many more there are ("N older traces read back from the log are not listed",
+  JSON `notListed`); each can still be read by its id. Measured with `cargo test --release
+  --test trace_index_cost -- --ignored --nocapture` on an 11th Gen Intel Core i7-11800H, over
+  4 segments (66.7 MB) holding 378,724 one-span traces: the first list took 1.04 s and raised
+  the resident set by 18.8 MiB (19,252 KiB); a second list 93 ms; a found read of the oldest trace 14 ms; a
+  miss 0.1 ms; a list after one line was appended to the last segment 0.46 s (that segment
+  reparsed). A `.log` file in the
   directory that does not begin with the log's format line is not a segment and is ignored; an
   empty one is a segment being made and is not counted.
 * **A shortened read-back says so.** The read-back reads at most 64 MiB of segments
@@ -981,9 +1004,10 @@ for the Sink.
   that is not recorded pays nothing.
 * **Upgrade.** `trace=` is a new column on new lines. A segment written by any older release
   reads and verifies as before (`tests/upgrade.rs`, one fixture per release under
-  `tests/fixtures/older/`). Releases 0.9.2, 0.12.0 and 0.15.1 verify a 0.15.2 segment and keep
-  `trace=` as an undeclared key (`logkey:trace`, `log:undeclaredKey "trace"`); 0.16.0, run, does
-  the same with a 0.16.1 segment (`older-readers-of-0.16.1.txt`).
+  `tests/fixtures/older/`). Releases 0.16.0, 0.15.1, 0.12.0 and 0.9.2, each run over a 0.16.1
+  segment, verify it and keep `trace=` as an undeclared key (`logkey:trace`,
+  `log:undeclaredKey "trace"`), keeping the rest of the line (`older-readers-of-0.16.1.txt`;
+  `generator.rs` beside it says how each was built).
 
 ## One dial, and a floor it cannot reach
 

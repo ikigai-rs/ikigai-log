@@ -8,7 +8,7 @@
 @prev     genesis
 
 
-2023-11-14T22:13:20.000Z log:ProcessStart urn:ikigai:instance:fixture seq=1 pid=43295
-2023-11-14T22:13:20.100Z log:Resolution urn:fixture:parent seq=2 worker=main span=0 dur=0 uncached=declared verb=source trace=6671a7a5310977e554666e150ee2f966
+2023-11-14T22:13:20.000Z log:ProcessStart urn:ikigai:instance:fixture seq=1 pid=3959257
+2023-11-14T22:13:20.100Z log:Resolution urn:fixture:parent seq=2 worker=main span=0 dur=0 uncached=declared verb=source trace=baede92081dd7a41d776c6fdb2783a00
 2023-11-14T22:13:21.000Z log:ProcessStop urn:ikigai:instance:fixture seq=3
-#seal 1-3 sha256:fc9fb4e19815cb0d9512b8f0a32f290f11960b12e4e442ac157ccae2322f9404
+#seal 1-3 sha256:dfa66473f4bab730a463ff5a393284b7800046c89480e8096d778a14796bd3f1

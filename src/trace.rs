@@ -543,12 +543,17 @@ pub struct LogScan {
     /// Segment files cut inside their header (a crash, or a read while the
     /// file is being made): there is no trace to read from them.
     pub headers_cut: usize,
-    /// The log on disk was not read for this caller: reading it needs
-    /// `urn:cap:log:trace:read`, and no current scan was kept.
+    /// The log on disk was not read for this caller: it changed since it was
+    /// last read, and reading it needs a principal (whose own traces it
+    /// reads), `urn:cap:log:trace:record` or `urn:cap:log:trace:read`.
     pub not_read_for_caller: bool,
     /// The total bound in force for this scan, in bytes; 0 when no scan was
     /// made (the 64 MiB constant is then the one said).
     pub scan_bound: usize,
+    /// Traces on disk the set did not list: it lists the newest it may, at
+    /// most the recorder's trace bound of them. Each can still be read by its
+    /// id. Said by the set's faces, not by [`LogScan::words`].
+    pub traces_not_listed: usize,
 }
 
 impl LogScan {
@@ -568,7 +573,8 @@ impl LogScan {
         let mut out = Vec::new();
         if self.not_read_for_caller {
             out.push(
-                "the log on disk was not read for you: reading it needs urn:cap:log:trace:read"
+                "the log on disk was not read for you: reading it needs a principal, \
+                 urn:cap:log:trace:record or urn:cap:log:trace:read"
                     .to_string(),
             );
         }
@@ -1426,48 +1432,10 @@ pub struct TraceRecorder {
     log: Option<Arc<crate::endpoints::LogHandle>>,
     #[cfg(not(target_family = "wasm"))]
     scan_bound: usize,
-    /// The one whole-log scan, kept until the set of segment files changes.
+    /// The index of the trace ids on disk, per segment file, and the traces
+    /// assembled from it: see [`index`].
     #[cfg(not(target_family = "wasm"))]
-    scan_cache: Mutex<Option<CachedScan>>,
-}
-
-/// A whole-log scan and the listing of segment files it was made from.
-#[cfg(not(target_family = "wasm"))]
-struct CachedScan {
-    fingerprint: Vec<(std::path::PathBuf, u64, Option<String>)>,
-    traces: Vec<Arc<RecordedTrace>>,
-    scan: LogScan,
-}
-
-/// The segment files of `directory` with each one's size and modification
-/// time: it changes when a segment is made, rotated, retired or appended to.
-#[cfg(not(target_family = "wasm"))]
-fn fingerprint(directory: &std::path::Path) -> Vec<(std::path::PathBuf, u64, Option<String>)> {
-    // ambient: fs: lists the log's own segment directory to see whether it changed
-    #[allow(clippy::disallowed_methods)]
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut out: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|x| x == crate::segments::SEGMENT_EXTENSION)
-        })
-        .map(|p| {
-            // ambient: fs: the size and time of one of the log's own segment files
-            #[allow(clippy::disallowed_methods)]
-            let m = std::fs::metadata(&p).ok();
-            (
-                p,
-                m.as_ref().map_or(0, |m| m.len()),
-                m.and_then(|m| m.modified().ok()).map(|t| format!("{t:?}")),
-            )
-        })
-        .collect();
-    out.sort();
-    out
+    disk: Mutex<index::DiskIndex>,
 }
 
 impl TraceRecorder {
@@ -1511,7 +1479,12 @@ impl TraceRecorder {
             #[cfg(not(target_family = "wasm"))]
             scan_bound: SCAN_BOUND_BYTES,
             #[cfg(not(target_family = "wasm"))]
-            scan_cache: Mutex::new(None),
+            disk: Mutex::new(index::DiskIndex::new(index::IdHasher::new({
+                let mut h = Sha256::new();
+                h.update(seed);
+                h.update(b"disk-index");
+                h
+            }))),
         }
     }
 
@@ -1783,15 +1756,11 @@ impl TraceRecorder {
         if let Some(t) = held.filter(|t| may_read(t, reader)) {
             return (Some(t), LogScan::default());
         }
-        // The log on disk is read once for everyone (see `read_log`): a found
-        // read, a trace the reader may not read, one that is not held and one
-        // that does not exist all do the same work, so neither the bytes nor
-        // the time say which of them it was.
-        let (traces, scan) = self.read_log(reads_all(reader));
-        let found = traces
-            .into_iter()
-            .find(|t| t.id == id && may_read(t, reader));
-        (found, scan)
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(found) = self.on_disk(reader, |disk| disk.get(id, reader, self)) {
+            return found;
+        }
+        (None, LogScan::default())
     }
 
     /// The traces `reader` may read, newest first: those in memory, then
@@ -1803,74 +1772,72 @@ impl TraceRecorder {
     /// [`list`](Self::list), with what the read-back of the log did not read:
     /// a trace wholly past it is absent from the list.
     pub fn list_scanned(&self, reader: &Capability) -> (Vec<Arc<RecordedTrace>>, LogScan) {
+        self.list_of(reader, Only::Every)
+    }
+
+    /// The listing behind the set and its partitions: the traces in memory
+    /// `only` wants, newest first, then the newest of those on disk.
+    fn list_of(&self, reader: &Capability, only: Only<'_>) -> (Vec<Arc<RecordedTrace>>, LogScan) {
         let mut out: Vec<Arc<RecordedTrace>> = self
             .store
             .lock()
             .map(|s| s.traces.iter().rev().cloned().collect())
             .unwrap_or_default();
         let held: HashSet<String> = out.iter().map(|t| t.id.clone()).collect();
-        let (from_log, scan) = self.read_log(reads_all(reader));
-        let mut on_disk: Vec<Arc<RecordedTrace>> = from_log
-            .into_iter()
-            .filter(|t| !held.contains(&t.id))
-            .collect();
-        on_disk.sort_by_key(|t| std::cmp::Reverse(t.started_ms()));
-        out.extend(on_disk);
-        out.retain(|t| may_read(t, reader));
-        (out, scan)
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn read_log(&self, _may_scan: bool) -> (Vec<Arc<RecordedTrace>>, LogScan) {
-        (Vec::new(), LogScan::default())
-    }
-
-    /// Every trace on the log's disk, from one scan kept until the set of
-    /// segment files changes (a new segment, a rotation, retention, a line
-    /// appended). Only a reader of every trace (`may_scan`) can cause a scan: any
-    /// other reader is served the kept scan when it is current, and otherwise
-    /// told in words that the log was not read for it, so a caller with no
-    /// scopes cannot make the host read the log, however often it asks.
-    #[cfg(not(target_family = "wasm"))]
-    fn read_log(&self, may_scan: bool) -> (Vec<Arc<RecordedTrace>>, LogScan) {
-        let Some(handle) = &self.log else {
-            return (Vec::new(), LogScan::default());
-        };
-        let Some(directory) = crate::writer::resolve_directory(&handle.config()) else {
-            return (Vec::new(), LogScan::default());
-        };
-        let now = fingerprint(&directory);
-        let Ok(mut cache) = self.scan_cache.lock() else {
-            return (Vec::new(), LogScan::default());
-        };
-        if let Some(kept) = cache.as_ref().filter(|c| c.fingerprint == now) {
-            return (kept.traces.clone(), kept.scan.clone());
-        }
-        if !may_scan {
+        out.retain(|t| may_read(t, reader) && only.wants(t, reader));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(((mut on_disk, not_listed), scan)) =
+            self.on_disk(reader, |disk| disk.list(reader, only, &held, self))
+        {
+            on_disk.retain(|t| may_read(t, reader) && only.wants(t, reader));
+            out.append(&mut on_disk);
             return (
-                Vec::new(),
+                out,
+                LogScan {
+                    traces_not_listed: not_listed,
+                    ..scan
+                },
+            );
+        }
+        let _ = held;
+        (out, LogScan::default())
+    }
+
+    /// Run `read` over the index of the log on disk, brought up to date first.
+    /// A caller with a principal (whose own traces it reads),
+    /// `urn:cap:log:trace:record` or `urn:cap:log:trace:read` can cause the
+    /// segment files that changed to be parsed; any other caller is served the
+    /// index when it is current, and otherwise told in words that the log was
+    /// not read for it. `None` when the recorder has no log.
+    #[cfg(not(target_family = "wasm"))]
+    fn on_disk<T: Default>(
+        &self,
+        reader: &Capability,
+        read: impl FnOnce(&mut index::DiskIndex) -> T,
+    ) -> Option<(T, LogScan)> {
+        let handle = self.log.as_ref()?;
+        let directory = crate::writer::resolve_directory(&handle.config())?;
+        let mut disk = self.disk.lock().ok()?;
+        let may_parse =
+            reads_all(reader) || reader.principal().is_some() || reader.allows(CAP_TRACE_RECORD);
+        if !disk.refresh(&directory, self.scan_bound, may_parse) {
+            return Some((
+                T::default(),
                 LogScan {
                     not_read_for_caller: true,
                     ..LogScan::default()
                 },
-            );
+            ));
         }
-        let (traces, scan) = scan_directory_within(&directory, None, self.scan_bound, Parse::Every);
-        let traces: Vec<Arc<RecordedTrace>> = traces
-            .into_iter()
-            .map(|mut t| {
-                // The same bounds as a recording: a trace on disk is no
-                // exception to "bounds refuse or say so".
-                self.hold(&mut t);
-                Arc::new(t)
-            })
-            .collect();
-        *cache = Some(CachedScan {
-            fingerprint: now,
-            traces: traces.clone(),
-            scan: scan.clone(),
-        });
-        (traces, scan)
+        let found = read(&mut disk);
+        Some((found, disk.scan().clone()))
+    }
+
+    /// How many trace ids the index of the log on disk holds, one per trace
+    /// per segment file: what its memory is counted in (see the README).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn indexed_on_disk(&self) -> usize {
+        self.disk.lock().map_or(0, |d| d.entries())
     }
 
     /// The set's outline over `traces`: one trace per line, newest first. The
@@ -1899,6 +1866,10 @@ impl TraceRecorder {
         for words in scan.words() {
             out.push_str(&words);
             out.push_str(", so a trace may be missing or shorter\n");
+        }
+        if let Some(words) = not_listed_words(scan, self.max_traces) {
+            out.push_str(&words);
+            out.push('\n');
         }
         for t in traces {
             let view = t.view(reader);
@@ -1965,7 +1936,12 @@ impl TraceRecorder {
                 })
             })
             .collect();
-        let mut doc = serde_json::json!({ "traces": items, "logNotRead": scan.words() });
+        let mut doc = serde_json::json!({
+            "traces": items,
+            "logNotRead": scan.words(),
+            "notListed": scan.traces_not_listed,
+            "notListedWords": not_listed_words(scan, self.max_traces),
+        });
         if reads_all(reader) {
             doc["dropped"] = self.dropped().into();
         }
@@ -1978,6 +1954,51 @@ impl TraceRecorder {
         self.list_outline_of("recorded traces", &traces, &scan, reader)
     }
 }
+
+/// The sentence for the traces on disk the set did not list, if any.
+fn not_listed_words(scan: &LogScan, bound: usize) -> Option<String> {
+    (scan.traces_not_listed > 0).then(|| {
+        format!(
+            "{} read back from the log {} not listed: the set lists the newest {} on disk; \
+             each can still be read by its id",
+            plural(scan.traces_not_listed, "older trace", "older traces"),
+            if scan.traces_not_listed == 1 {
+                "is"
+            } else {
+                "are"
+            },
+            bound,
+        )
+    })
+}
+
+/// Which traces a listing wants, besides those the reader may read: every one,
+/// those one principal recorded, or those whose root (that the reader may see)
+/// resolved one target.
+#[derive(Clone, Copy, Debug)]
+enum Only<'a> {
+    Every,
+    Owner(&'a str),
+    Root(&'a str),
+}
+
+impl Only<'_> {
+    fn wants(&self, t: &RecordedTrace, reader: &Capability) -> bool {
+        match self {
+            Only::Every => true,
+            Only::Owner(p) => t.owner.as_deref() == Some(*p),
+            // Only a root the reader may see is matched: otherwise probing
+            // targets would name a withheld root.
+            Only::Root(iri) => t
+                .root()
+                .is_some_and(|r| r.target == *iri && r.readable_by(reader)),
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "trace_index.rs"]
+mod index;
 
 fn reads_all(reader: &Capability) -> bool {
     reader.is_root() || reader.allows(CAP_TRACE_READ)
@@ -1995,7 +2016,7 @@ fn may_read(trace: &RecordedTrace, reader: &Capability) -> bool {
 
 /// Every trace in `directory`'s segments (or only `id`), assembled from the
 /// lines carrying `trace=`. A line without the column is not part of any
-/// trace, so a segment written by a release before 0.15.2 contributes none.
+/// trace, so a segment written by a release before 0.16.1 contributes none.
 /// Each trace carries, in [`RecordedTrace::log_scan`], what the read was not
 /// able to read; [`scan_directory`] answers that beside the traces.
 #[cfg(not(target_family = "wasm"))]
@@ -2011,19 +2032,35 @@ pub fn scan_directory(
     directory: &std::path::Path,
     id: Option<&str>,
 ) -> (Vec<RecordedTrace>, LogScan) {
-    scan_directory_within(directory, id, SCAN_BOUND_BYTES, Parse::OfId)
+    scan_directory_within(directory, id, SCAN_BOUND_BYTES)
 }
 
-/// Which lines naming a trace a read parses, and so counts when they do not
-/// parse.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Parse {
-    /// Only the lines that hold the id asked for (every line when none is).
-    OfId,
-    /// Every line that names a trace, whatever the id: the count is the whole
-    /// log's.
-    #[cfg(not(target_family = "wasm"))]
+/// Which traces an assembly builds; it parses only the lines that may belong
+/// to them.
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    /// Every trace.
     Every,
+    /// Only this id: only the lines holding it are parsed.
+    One(&'a str),
+    /// The ids whose keyed hash is one of these (see [`index`]).
+    #[cfg(not(target_family = "wasm"))]
+    Keys(&'a HashSet<u64>, &'a index::IdHasher),
+}
+
+impl<'a> Want<'a> {
+    fn of(id: Option<&'a str>) -> Self {
+        id.map_or(Want::Every, Want::One)
+    }
+
+    fn wants(&self, trace_id: &str) -> bool {
+        match self {
+            Want::Every => true,
+            Want::One(id) => *id == trace_id,
+            #[cfg(not(target_family = "wasm"))]
+            Want::Keys(keys, hasher) => keys.contains(&hasher.hash_one(trace_id)),
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -2031,7 +2068,6 @@ fn scan_directory_within(
     directory: &std::path::Path,
     id: Option<&str>,
     total: usize,
-    parse: Parse,
 ) -> (Vec<RecordedTrace>, LogScan) {
     let mut texts = Vec::new();
     let mut scan = LogScan {
@@ -2077,7 +2113,7 @@ fn scan_directory_within(
             Err(_) => scan.segments_unreadable += 1,
         }
     }
-    let (mut traces, assembled, in_torn) = assemble(texts.iter().map(String::as_str), id, parse);
+    let (mut traces, assembled, in_torn) = assemble(texts.iter().map(String::as_str), Want::of(id));
     scan.segments_unreadable += assembled.segments_unreadable;
     scan.lines_unreadable += assembled.lines_unreadable;
     scan.lines_torn += assembled.lines_torn;
@@ -2162,7 +2198,7 @@ pub fn traces_in_segments<'a>(
     segments: impl IntoIterator<Item = &'a str>,
     id: Option<&str>,
 ) -> Vec<RecordedTrace> {
-    let (mut traces, scan, in_torn) = assemble(segments, id, Parse::OfId);
+    let (mut traces, scan, in_torn) = assemble(segments, Want::of(id));
     for t in &mut traces {
         t.log_scan = scan_for(&scan, &t.id, &in_torn);
     }
@@ -2171,8 +2207,7 @@ pub fn traces_in_segments<'a>(
 
 fn assemble<'a>(
     segments: impl IntoIterator<Item = &'a str>,
-    id: Option<&str>,
-    parse: Parse,
+    want: Want<'_>,
 ) -> (Vec<RecordedTrace>, LogScan, HashSet<String>) {
     use crate::line::{Header, Line};
     let mut traces: Vec<RecordedTrace> = Vec::new();
@@ -2207,12 +2242,13 @@ fn assemble<'a>(
             if !raw.contains("trace=") {
                 continue;
             }
-            // A read of one id parses only the lines holding it (the cost of
-            // a found read); a miss parses every line that names a trace, so
-            // what it says it could not read is the log's and never depends
-            // on the id asked for.
-            if parse == Parse::OfId && id.is_some_and(|id| !raw.contains(id)) {
-                continue;
+            // A read of one id parses only the lines holding it. What it says
+            // it could not read is the index's, the whole log's, so it never
+            // depends on the id asked for.
+            if let Want::One(id) = want {
+                if !raw.contains(id) {
+                    continue;
+                }
             }
             let entry = match Line::parse(raw, &header.prefixes) {
                 Ok(Line::Entry(entry)) => entry,
@@ -2231,7 +2267,7 @@ fn assemble<'a>(
             let Some(trace_id) = own.trace else {
                 continue;
             };
-            if id.is_some_and(|id| id != trace_id) {
+            if !want.wants(trace_id) {
                 continue;
             }
             if torn {
@@ -2401,7 +2437,7 @@ fn verb_named(name: &str) -> Option<Verb> {
 }
 
 /// One of the Sink's [`MAX_SINK_IN_FLIGHT`] slots, given back when dropped,
-/// finished or cancelled alike.
+/// finished or canceled alike.
 struct InFlight(Arc<TraceRecorder>);
 
 impl InFlight {
@@ -2482,7 +2518,7 @@ impl TraceSetEndpoint {
                 )
             })?;
         // The slot is released by a guard, not after the await: a recording
-        // whose future is dropped while pending (a deadline, a cancelled
+        // whose future is dropped while pending (a deadline, a canceled
         // caller) would otherwise keep its slot until the process restarts.
         let slot = InFlight::take(&self.recorder);
         let Some(_slot) = slot else {
@@ -2815,29 +2851,20 @@ impl Endpoint for TracePartitionEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
         source_only(inv, "a partition of the recorded traces")?;
         let reader = inv.capability;
-        let (all, scan) = self.recorder.list_scanned(reader);
-        let (title, traces): (String, Vec<Arc<RecordedTrace>>) = if self.by_principal {
+        let (title, only) = if self.by_principal {
             let p = binding(inv, "p")?;
             (
                 format!("traces recorded by {}", printed(p).0),
-                all.into_iter()
-                    .filter(|t| t.owner.as_deref() == Some(p))
-                    .collect(),
+                Only::Owner(p),
             )
         } else {
             let iri = binding(inv, "iri")?;
-            // Only a root the reader may see is matched: otherwise probing
-            // targets would name a withheld root.
             (
                 format!("traces whose root resolved {}", printed(iri).0),
-                all.into_iter()
-                    .filter(|t| {
-                        t.root()
-                            .is_some_and(|r| r.target == iri && r.readable_by(reader))
-                    })
-                    .collect(),
+                Only::Root(iri),
             )
         };
+        let (traces, scan) = self.recorder.list_of(reader, only);
         Ok(match face(inv, &[TEXT_PLAIN, JSON])? {
             JSON => Representation::new(
                 media(JSON),

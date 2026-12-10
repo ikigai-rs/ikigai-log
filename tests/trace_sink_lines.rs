@@ -309,3 +309,140 @@ fn a_write_that_stops_midway_is_said_with_its_count() {
     assert_eq!(traced(&dir, &id).len(), 1, "{:?}", dir.lines());
     let _ = Mutex::new(());
 }
+
+/// Rework round 3, item 3: a denial past the span bound reads the same in
+/// memory and on read-back. `Asks(20)` recorded at bound 3 under a capability
+/// lacking the floor, then read from memory and, after a restart, from the log
+/// by a recorder under the same bound: the same spans, and the same words for
+/// the denial and for what was left out.
+#[test]
+fn a_denial_past_the_bound_reads_the_same_in_memory_and_on_read_back() {
+    let dir = Scratch::new("denial-past-bound");
+    let handle = open(&dir, Some("trace"));
+    let recorder =
+        Arc::new(TraceRecorder::bounded([6; 32], 8, 3, 1 << 20).with_log(handle.clone()));
+    let kernel = kernel(recorder, handle.clone(), None);
+    let said = answer(&kernel, sink("urn:test:asks-many"), &lacking());
+    let id = said.lines().next().unwrap().to_string();
+    let iri = format!("urn:log:trace:id:{id}");
+    let read = |kernel: &Kernel, face: Option<&str>| {
+        let mut r = source(&iri);
+        if let Some(face) = face {
+            r = r.with_arg("as", ArgRef::Inline(face.as_bytes().to_vec()));
+        }
+        String::from_utf8(
+            block_on(kernel.issue(r, &Capability::root()))
+                .unwrap()
+                .bytes
+                .to_vec(),
+        )
+        .unwrap()
+    };
+    let memory = read(&kernel, None);
+    let memory_json = read(&kernel, Some("application/json"));
+    handle.close(Timestamp::from_millis(3_000)).unwrap();
+    assert_eq!(
+        traced(&dir, &id)
+            .iter()
+            .filter(|l| l.contains("log:CapabilityDenied"))
+            .count(),
+        1,
+        "the host log holds the denial"
+    );
+
+    let reopened = open(&dir, Some("trace"));
+    let restarted = Arc::new(TraceRecorder::bounded([7; 32], 8, 3, 1 << 20).with_log(reopened));
+    let k2 = kernel_over(restarted);
+    let disk = read(&k2, None);
+    let disk_json = read(&k2, Some("application/json"));
+    // The span lines and what was left out, without the line saying where the
+    // trace was read from, and without the argument digest, which only the
+    // recorder that made it holds (it is keyed by that recorder's seed).
+    let body = |outline: &str| -> Vec<String> {
+        outline
+            .lines()
+            .filter(|l| !l.contains("read back from the log") && !l.contains("held in memory"))
+            .map(|l| l.split(", no arguments").next().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        body(&memory),
+        body(&disk),
+        "memory:\n{memory}\ndisk:\n{disk}"
+    );
+    let spans = |json: &str| {
+        let mut doc: serde_json::Value = serde_json::from_str(json).unwrap();
+        for span in doc["spans"].as_array_mut().unwrap() {
+            span.as_object_mut().unwrap().remove("arguments");
+        }
+        (
+            doc["spans"].clone(),
+            doc["leftOut"].clone(),
+            doc["incomplete"].clone(),
+        )
+    };
+    assert_eq!(
+        spans(&memory_json),
+        spans(&disk_json),
+        "{memory_json}\n{disk_json}"
+    );
+    assert!(memory.contains("3 spans shown"), "{memory}");
+    assert!(memory.contains("incomplete"), "{memory}");
+    for outline in [&memory, &disk] {
+        assert!(outline.contains("denied urn:test:floored"), "{outline}");
+        assert!(
+            outline.contains(
+                "the trace reached its bound of 3 spans and 19 more spans were not recorded"
+            ),
+            "{outline}"
+        );
+    }
+}
+
+fn kernel_over(recorder: Arc<TraceRecorder>) -> Arc<Kernel> {
+    let kernel = Arc::new(Kernel::new(Arc::new(trace_space(recorder.clone()))));
+    recorder.attach(&kernel);
+    kernel
+}
+
+/// Notes the run's deadline it was invoked under.
+struct Deadline(Arc<Mutex<Option<Option<Time>>>>);
+#[async_trait::async_trait]
+impl Endpoint for Deadline {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        *self.0.lock().unwrap() = Some(inv.not_after());
+        Ok(text("deadline"))
+    }
+}
+
+/// Rework round 3, item 4: the caller's run context reaches the resolution the
+/// Sink records. A deadline the caller's run carries is the deadline the
+/// recorded target sees; with none, it sees none.
+#[test]
+fn the_callers_run_context_reaches_the_recorded_resolution() {
+    let seen = Arc::new(Mutex::new(None));
+    let recorder = Arc::new(TraceRecorder::new([8; 32]));
+    let space =
+        trace_space(recorder.clone()).bind(Exact::new("urn:test:deadline"), Deadline(seen.clone()));
+    let kernel = Arc::new(Kernel::new(Arc::new(space)).with_clock(Arc::new(Fixed(1_000))));
+    recorder.attach(&kernel);
+
+    let run = ikigai_core::IssueContext::new().with_not_after(Time::from_millis(5_000));
+    let answer =
+        block_on(kernel.issue_with_context(sink("urn:test:deadline"), &Capability::root(), run))
+            .unwrap();
+    assert!(!answer.bytes.is_empty());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(Some(Time::from_millis(5_000))),
+        "the recorded target ran under the caller's deadline"
+    );
+
+    *seen.lock().unwrap() = None;
+    block_on(kernel.issue(sink("urn:test:deadline"), &Capability::root())).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(None),
+        "no deadline when the caller had none"
+    );
+}
