@@ -2022,6 +2022,7 @@ enum Parse {
     OfId,
     /// Every line that names a trace, whatever the id: the count is the whole
     /// log's.
+    #[cfg(not(target_family = "wasm"))]
     Every,
 }
 
