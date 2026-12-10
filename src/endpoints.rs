@@ -117,6 +117,8 @@ pub const WRITE_IRI: &str = "urn:log:write";
 ///   it ran under `urn:cap:root`, or that something failed or was refused.
 /// * `pid`, `configured`, `next` — the writer's own markers': which process,
 ///   which name it was asked for, which segment a rotation rolled into.
+/// * `credential`, `grant` — the door's, listed apart in [`DOOR_COLUMNS`] and
+///   refused just the same.
 ///
 /// Refused rather than stripped: a write that silently lost a column it was
 /// given would be a quieter lie than the one it prevents.
@@ -130,6 +132,19 @@ pub const RESERVED_COLUMNS: [&str; 8] = [
     "configured",
     "next",
 ];
+
+/// The door's columns, which `urn:log:write` refuses from a caller as it
+/// refuses [`RESERVED_COLUMNS`].
+///
+/// On a `log:Access` line, `credential` says how the door knew who the caller
+/// was and `grant` which grant the request ran under. Only the door writes
+/// them, through [`AccessLog`](crate::AccessLog), from what it checked. A
+/// caller who could write them would forge who presented what: a passkey it
+/// never showed, a grant it was never given.
+///
+/// Kept apart from [`RESERVED_COLUMNS`] so that array's type does not change
+/// in a patch release; a refusal names both lists.
+pub const DOOR_COLUMNS: [&str; 2] = ["credential", "grant"];
 /// The effective configuration.
 pub const CONFIG_IRI: &str = "urn:log:config";
 
@@ -1127,13 +1142,14 @@ fn write_impl(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represent
             name: "fields".to_string(),
             detail: e.to_string(),
         })? {
-            if RESERVED_COLUMNS.contains(&key.as_str()) {
+            if RESERVED_COLUMNS.contains(&key.as_str()) || DOOR_COLUMNS.contains(&key.as_str()) {
                 return Err(Error::InvalidArgument {
                     name: "fields".to_string(),
                     detail: format!(
                         "`{key}=` is written by this log itself, never by a caller (reserved: \
-                         {})",
-                        RESERVED_COLUMNS.join(", ")
+                         {}, {})",
+                        RESERVED_COLUMNS.join(", "),
+                        DOOR_COLUMNS.join(", ")
                     ),
                 });
             }
@@ -1180,9 +1196,10 @@ pub fn write(handle: Arc<LogHandle>) -> FnEndpoint {
                  Returns the IRI of the entry in the segment it landed in, or says so when the \
                  class was below the segment's level or no segment is open. The log's own \
                  markers (every always-land class: stops, rotations, level changes, seals, \
-                 refusals) and the columns it writes itself (seq, principal, cap, denied, failed, pid, \
-                 configured, next) are refused. The segment's level is fixed for its whole life, \
-                 so a level change takes effect at the next segment.",
+                 refusals) and the columns it writes itself (seq, principal, cap, denied, \
+                 failed, pid, configured, next, credential, grant) are refused. The segment's \
+                 level is fixed for its whole life, so a level change takes effect at the next \
+                 segment.",
             )
             .verb(Verb::Meta)
             .action(
@@ -1239,7 +1256,7 @@ pub fn write(handle: Arc<LogHandle>) -> FnEndpoint {
                                  `dur=12 tag=a tag=b msg=\"two words\"`. Same scanner as the \
                                  file, so quoting, escaping and repeated keys behave identically. \
                                  The log's own columns (seq, principal, cap, denied, failed, pid, \
-                                 configured, next) are refused",
+                                 configured, next, credential, grant) are refused",
                             )
                             .class(XSD_STRING)
                             .optional(),

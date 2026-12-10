@@ -3,6 +3,22 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased (0.16.1)
+
+### Added
+
+- `DOOR_COLUMNS`, `["credential", "grant"]` (ledger #4872): the columns only the door writes on
+  a `log:Access` line, through `AccessLog`. `urn:log:write` refuses them as it refuses
+  `RESERVED_COLUMNS`, and a refusal names both lists.
+
+### Changed
+
+- `urn:log:write` now refuses `credential=` and `grant=` in `fields` (ledger #4872): a caller
+  holding only `CAP_WRITE` could otherwise forge how the door knew who it was and which grant a
+  request ran under. A caller that passed them gets `InvalidArgument` naming `fields`; door
+  lines are written through `AccessLog`. Lines already written with either column still read,
+  transrept and verify.
+
 ## Unreleased (0.16.0: breaking, see Upgrading)
 
 ### Added
