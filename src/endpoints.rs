@@ -117,15 +117,12 @@ pub const WRITE_IRI: &str = "urn:log:write";
 ///   it ran under `urn:cap:root`, or that something failed or was refused.
 /// * `pid`, `configured`, `next` — the writer's own markers': which process,
 ///   which name it was asked for, which segment a rotation rolled into.
-/// * `credential`, `grant` — the door's: on a `log:Access` line, how the door
-///   knew who the caller was and which grant the request ran under, both
-///   written by [`AccessLog`](crate::AccessLog) from what the door checked. A
-///   caller stating them could claim a passkey it never showed or a grant it
-///   was never given.
+/// * `credential`, `grant` — the door's, listed apart in [`DOOR_COLUMNS`] and
+///   refused just the same.
 ///
 /// Refused rather than stripped: a write that silently lost a column it was
 /// given would be a quieter lie than the one it prevents.
-pub const RESERVED_COLUMNS: [&str; 10] = [
+pub const RESERVED_COLUMNS: [&str; 8] = [
     "seq",
     crate::vocabulary::PRINCIPAL_KEY,
     "cap",
@@ -134,9 +131,20 @@ pub const RESERVED_COLUMNS: [&str; 10] = [
     "pid",
     "configured",
     "next",
-    "credential",
-    "grant",
 ];
+
+/// The door's columns, which `urn:log:write` refuses from a caller as it
+/// refuses [`RESERVED_COLUMNS`].
+///
+/// On a `log:Access` line, `credential` says how the door knew who the caller
+/// was and `grant` which grant the request ran under. Only the door writes
+/// them, through [`AccessLog`](crate::AccessLog), from what it checked. A
+/// caller who could write them would forge who presented what: a passkey it
+/// never showed, a grant it was never given.
+///
+/// Kept apart from [`RESERVED_COLUMNS`] so that array's type does not change
+/// in a patch release; a refusal names both lists.
+pub const DOOR_COLUMNS: [&str; 2] = ["credential", "grant"];
 /// The effective configuration.
 pub const CONFIG_IRI: &str = "urn:log:config";
 
@@ -1134,13 +1142,14 @@ fn write_impl(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represent
             name: "fields".to_string(),
             detail: e.to_string(),
         })? {
-            if RESERVED_COLUMNS.contains(&key.as_str()) {
+            if RESERVED_COLUMNS.contains(&key.as_str()) || DOOR_COLUMNS.contains(&key.as_str()) {
                 return Err(Error::InvalidArgument {
                     name: "fields".to_string(),
                     detail: format!(
                         "`{key}=` is written by this log itself, never by a caller (reserved: \
-                         {})",
-                        RESERVED_COLUMNS.join(", ")
+                         {}, {})",
+                        RESERVED_COLUMNS.join(", "),
+                        DOOR_COLUMNS.join(", ")
                     ),
                 });
             }

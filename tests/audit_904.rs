@@ -719,6 +719,37 @@ fn r4b_a_caller_cannot_restate_reserved_columns() {
     );
 }
 
+/// [C-R4b] The door's columns are refused beside the reserved ones, and the refusal
+/// names both lists, while `RESERVED_COLUMNS` keeps its 0.16.0 length (ledger #4872).
+#[test]
+fn r4c_a_caller_cannot_write_the_doors_columns() {
+    assert_eq!(ikigai_log::RESERVED_COLUMNS.len(), 8);
+    let dir = Scratch::new("r4c");
+    let handle = Arc::new(LogHandle::new(None, None, file_config(dir.path(), "info")));
+    handle.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+    let k = kernel(handle.clone());
+    let only_write = Capability::scoped([ikigai_log::CAP_WRITE]);
+    for key in ikigai_log::DOOR_COLUMNS {
+        assert!(!ikigai_log::RESERVED_COLUMNS.contains(&key));
+        let fields = format!("{key}=urn:x:forged");
+        let wrote = sink_as(&k, &[("msg", "x"), ("fields", &fields)], &only_write);
+        match &wrote {
+            Err(ikigai_core::Error::InvalidArgument { name, detail }) if name == "fields" => {
+                for named in ikigai_log::RESERVED_COLUMNS
+                    .iter()
+                    .chain(ikigai_log::DOOR_COLUMNS.iter())
+                {
+                    assert!(detail.contains(named), "{named} missing from: {detail}");
+                }
+            }
+            other => panic!("{fields}: {other:?}"),
+        }
+    }
+    handle.close(at(T0 + 1)).unwrap();
+    let text = std::fs::read_to_string(&segment_files(dir.path())[0]).unwrap();
+    assert!(!text.contains("forged"), "nothing forged landed:\n{text}");
+}
+
 /// The always-land markers are the log's own: a caller cannot append a stop, a
 /// rotation, a level change, a seal or a denial.
 #[test]
