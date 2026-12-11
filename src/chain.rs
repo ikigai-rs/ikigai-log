@@ -470,6 +470,13 @@ pub enum Finding {
         /// The successor that is not here.
         successor: String,
     },
+    /// A failed link check that an unreadable, oversized header could explain.
+    LinkUnverifiable {
+        /// What did not match.
+        link: String,
+        /// Files whose headers exceeded the verification bound.
+        oversized_headers: std::sync::Arc<[String]>,
+    },
     /// Two adjacent segments ran at different levels and no SEALED entry in
     /// either records that change. **The omission check**: the chain would
     /// otherwise bless the hole as perfectly intact.
@@ -630,6 +637,19 @@ impl fmt::Display for Finding {
                 shown(after),
                 shown(successor)
             ),
+            Finding::LinkUnverifiable {
+                link,
+                oversized_headers,
+            } => {
+                write!(f, "the chain link is unverifiable: {} and a segment may be hidden by oversized headers in ", shown(link))?;
+                for (i, path) in oversized_headers.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "<{}>", shown(path))?;
+                }
+                Ok(())
+            }
             Finding::UnbracketedLevelChange {
                 from_segment,
                 from,

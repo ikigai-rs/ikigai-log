@@ -1098,8 +1098,8 @@ impl Endpoint for VerifyEndpoint {
                 &crate::chain::ChainReport {
                     segments: damaged
                         .into_iter()
-                        .map(|(path, why)| {
-                            crate::chain::unreadable(path.display().to_string(), why)
+                        .map(|damage| {
+                            crate::chain::unreadable(damage.path.display().to_string(), damage.why)
                         })
                         .collect(),
                     ..crate::chain::ChainReport::default()
@@ -1230,13 +1230,74 @@ fn expected_head(inv: &Invocation<'_>) -> Result<crate::chain::ExpectedHead> {
 
 #[cfg(not(target_family = "wasm"))]
 /// Every walk a verification produced — and every segment file that could not
-/// be read as one, as `(path, why)`.
+/// be read as one.
 ///
 /// ★ **A file that cannot be read is RETURNED, not skipped.** Its header names
 /// the instance, so a damaged header leaves it in no chain — and a walk that
 /// dropped it would report "0 broken" over a directory holding a damaged
 /// segment, which is the verifier vouching for exactly what it could not check.
-type DirectoryWalks = (Vec<crate::chain::ChainReport>, Vec<(PathBuf, String)>);
+type DirectoryWalks = (Vec<crate::chain::ChainReport>, Vec<DamagedFile>);
+
+#[cfg(not(target_family = "wasm"))]
+struct DamagedFile {
+    path: PathBuf,
+    why: String,
+    oversized_header: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl DamagedFile {
+    fn new(path: &Path, why: String, oversized_header: bool) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            why,
+            oversized_header,
+        }
+    }
+
+    fn header(path: &Path, error: Error) -> Self {
+        Self::new(
+            path,
+            error.to_string(),
+            matches!(error, Error::OverBudget { .. }),
+        )
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn oversized_headers(damaged: &[DamagedFile]) -> Arc<[String]> {
+    damaged
+        .iter()
+        .filter(|damage| damage.oversized_header)
+        .map(|damage| damage.path.display().to_string())
+        .collect()
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Only failed link checks are ambiguous. A header that could not be read within
+/// the bound might belong at the gap, but cannot make a failed check pass.
+fn qualify_link_findings(report: &mut crate::chain::SegmentReport, headers: &Arc<[String]>) {
+    use crate::chain::Finding;
+    if headers.is_empty() {
+        return;
+    }
+    for finding in &mut report.findings {
+        let link = match finding {
+            Finding::PrevMismatch { predecessor, .. }
+            | Finding::UnexpectedGenesis { predecessor } => {
+                format!("@prev does not match the head of <{predecessor}>")
+            }
+            Finding::MissingSuccessor { successor, .. } => {
+                format!("the named successor <{successor}> is missing from its expected position")
+            }
+            _ => continue,
+        };
+        *finding = Finding::LinkUnverifiable {
+            link,
+            oversized_headers: Arc::clone(headers),
+        };
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 /// One segment file, read and verified ALONE: what ordering and linking need,
@@ -1376,20 +1437,26 @@ fn walk_file(
     path: &Path,
     wanted_instance: Option<&str>,
     vocab: &Vocabulary,
-) -> Result<std::result::Result<Option<Walked>, String>> {
+) -> std::result::Result<Option<Walked>, DamagedFile> {
     // ambient: fs: opens a segment for the directory verification walk
     #[allow(clippy::disallowed_methods)]
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(e) => return Ok(Err(format!("{}: {e}", shown_path(path)))),
+        Err(e) => {
+            return Err(DamagedFile::new(
+                path,
+                format!("{}: {e}", shown_path(path)),
+                false,
+            ))
+        }
     };
     let mut reader = std::io::BufReader::new(file);
     let (header, header_lines) = match verify_header(&mut reader, path) {
         Ok(header) => header,
-        Err(e) => return Ok(Err(e.to_string())),
+        Err(e) => return Err(DamagedFile::header(path, e)),
     };
     if wanted_instance.is_some_and(|want| want != header.instance) {
-        return Ok(Ok(None));
+        return Ok(None);
     }
     let prev = header.prev.clone();
     let mut finished = false;
@@ -1430,7 +1497,7 @@ fn walk_file(
     });
     let mut report = match crate::chain::verify_lines(header, lines, header_lines, vocab, None) {
         Ok(report) => report,
-        Err(e) => return Ok(Err(e.to_string())),
+        Err(e) => return Err(DamagedFile::new(path, e.to_string(), false)),
     };
     let incomplete = overlong.is_some();
     if let Some((line, detail)) = overlong {
@@ -1452,16 +1519,16 @@ fn walk_file(
                 }
                 Err(Error::OverBudget { .. }) => stated_head = None,
                 Ok(None) => break,
-                Err(e) => return Ok(Err(e.to_string())),
+                Err(e) => return Err(DamagedFile::new(path, e.to_string(), false)),
             }
         }
     }
-    Ok(Ok(Some(Walked {
+    Ok(Some(Walked {
         incomplete,
         stated_head,
         prev,
         report,
-    })))
+    }))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1488,29 +1555,34 @@ fn chains_in(
         std::collections::BTreeMap::new();
     let mut damaged = Vec::new();
     for path in segment_paths(directory) {
-        match walk_file(&path, wanted_instance, vocab)? {
+        match walk_file(&path, wanted_instance, vocab) {
             Ok(Some(walked)) => by_instance
                 .entry(walked.report.instance.clone())
                 .or_default()
                 .push(walked),
             Ok(None) => {}
-            Err(why) => damaged.push((path, why)),
+            Err(damage) => damaged.push(damage),
         }
     }
+    let oversized = oversized_headers(&damaged);
     let walks = by_instance
         .into_values()
         .map(|chain| {
             let mut walk = crate::chain::ChainWalk::default();
-            let mut previous_incomplete = !damaged.is_empty();
+            let mut previous_incomplete = false;
             for walked in in_chain_order(chain) {
                 walk.push_with_link(walked.report, !previous_incomplete && !walked.incomplete);
-                previous_incomplete = walked.incomplete || !damaged.is_empty();
+                previous_incomplete = walked.incomplete;
             }
-            walk.finish(if previous_incomplete {
+            let mut report = walk.finish(if previous_incomplete {
                 crate::chain::WalkExtent::Window
             } else {
                 crate::chain::WalkExtent::WholeChain
-            })
+            });
+            for segment in &mut report.segments {
+                qualify_link_findings(segment, &oversized);
+            }
+            report
         })
         .collect();
     Ok((walks, damaged))
@@ -1533,20 +1605,24 @@ fn one_segment_in(
     let mut damaged = Vec::new();
     let mut headers: Vec<(Header, PathBuf)> = Vec::new();
     for path in segment_paths(directory) {
-        match read_header(&path) {
-            Ok(header) => headers.push((header, path)),
-            // A header past the probe is read under the same bound as a walk.
-            Err(_) => {
-                // ambient: fs: reads a segment header for targeted verification
-                #[allow(clippy::disallowed_methods)]
-                let result = std::fs::File::open(&path)
-                    .map_err(|e| Error::Endpoint(format!("{}: {e}", shown_path(&path))))
-                    .and_then(|file| verify_header(&mut std::io::BufReader::new(file), &path));
-                match result {
-                    Ok((header, _)) => headers.push((header, path)),
-                    Err(e) => damaged.push((path, e.to_string())),
-                }
+        // Read through the header terminator. A fixed-size probe can parse
+        // successfully before reaching an oversized later header line.
+        // ambient: fs: reads a segment header for targeted verification
+        #[allow(clippy::disallowed_methods)]
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) => {
+                damaged.push(DamagedFile::new(
+                    &path,
+                    format!("{}: {e}", shown_path(&path)),
+                    false,
+                ));
+                continue;
             }
+        };
+        match verify_header(&mut std::io::BufReader::new(file), &path) {
+            Ok((header, _)) => headers.push((header, path)),
+            Err(e) => damaged.push(DamagedFile::header(&path, e)),
         }
     }
     let Some(instance) = headers
@@ -1579,12 +1655,12 @@ fn one_segment_in(
     let previous = match at.checked_sub(1) {
         Some(before) => {
             let path = &chain[order[before]].1;
-            match walk_file(path, None, vocab)? {
+            match walk_file(path, None, vocab) {
                 Ok(walked) => walked,
-                Err(why) => {
+                Err(damage) => {
                     // Unreadable: in no chain, as a walk would have it — so the
                     // wanted segment has no predecessor to be linked to here.
-                    damaged.push((path.clone(), why));
+                    damaged.push(damage);
                     None
                 }
             }
@@ -1592,26 +1668,27 @@ fn one_segment_in(
         None => None,
     };
     let path = &chain[order[at]].1;
-    let walked = match walk_file(path, None, vocab)? {
+    let walked = match walk_file(path, None, vocab) {
         Ok(Some(walked)) => walked,
         Ok(None) => return Ok((Vec::new(), damaged)),
-        Err(why) => {
-            damaged.push((path.clone(), why));
+        Err(damage) => {
+            damaged.push(damage);
             return Ok((Vec::new(), damaged));
         }
     };
     let mut report = walked.report;
     if let Some(mut previous) = previous
-        .filter(|previous| !previous.incomplete && !walked.incomplete && damaged.is_empty())
+        .filter(|previous| !previous.incomplete && !walked.incomplete)
         .map(|previous| previous.report)
     {
         crate::chain::check_link(&mut report, (&previous.name, &previous.head));
         crate::chain::link_adjacent(&mut previous, &mut report);
     }
     let next = order.get(at + 1).map(|&index| chain[index].0.name.as_str());
-    if !walked.incomplete && damaged.is_empty() {
+    if !walked.incomplete {
         crate::chain::missing_successor(&mut report, next);
     }
+    qualify_link_findings(&mut report, &oversized_headers(&damaged));
     Ok((
         vec![crate::chain::ChainReport {
             segments: vec![report],
@@ -2162,6 +2239,108 @@ mod budget_tests {
         assert!(!text.contains("tamper"), "{text}");
     }
 
+    fn chain_with_deleted_middle(dir: &Path) {
+        let mut prev = Prev::Genesis;
+        for i in 0..3 {
+            let header = Header {
+                version: 1,
+                prefixes: Default::default(),
+                name: format!("urn:log:test:{i}"),
+                instance: "urn:instance:test".into(),
+                level: "https://ikigai-rs.dev/ns/log#info".into(),
+                started: Timestamp::from_millis(0),
+                prev,
+            };
+            let mut chain = crate::chain::Chain::open(&header);
+            let mut text = header.render().unwrap();
+            if i == 0 {
+                let rotation = "1970-01-01T00:00:00.000Z <https://ikigai-rs.dev/ns/log#Rotation> urn:test seq=1 next=urn:log:test:1";
+                chain.advance(rotation);
+                text.push_str(&format!("{rotation}\n#seal 1-1 {}\n", chain.head()));
+            }
+            prev = Prev::Seal(chain.head().to_string());
+            if i != 1 {
+                std::fs::write(dir.join(format!("{i}.log")), text).unwrap();
+            }
+        }
+    }
+
+    fn reports_across_gap(dir: &Path) -> [crate::chain::ChainReport; 3] {
+        let vocab = Vocabulary::builtin();
+        [
+            chains_in(dir, None, vocab).unwrap().0.remove(0),
+            one_segment_in(dir, "urn:log:test:0", None, vocab)
+                .unwrap()
+                .0
+                .remove(0),
+            one_segment_in(dir, "urn:log:test:2", None, vocab)
+                .unwrap()
+                .0
+                .remove(0),
+        ]
+    }
+
+    #[test]
+    fn junk_file_does_not_hide_a_deleted_segment() {
+        let dir = Scratch::new();
+        chain_with_deleted_middle(&dir.0);
+        std::fs::write(dir.0.join("junk.log"), "not a header\n").unwrap();
+        for walk in reports_across_gap(&dir.0) {
+            for report in &walk.segments {
+                assert!(!report.ok(), "{}", walk.render());
+                assert!(
+                    report.findings.iter().any(|finding| match finding {
+                        crate::chain::Finding::PrevMismatch { predecessor, .. } =>
+                            report.name == "urn:log:test:2" && predecessor == "urn:log:test:0",
+                        crate::chain::Finding::MissingSuccessor { successor, .. } =>
+                            report.name == "urn:log:test:0" && successor == "urn:log:test:1",
+                        _ => false,
+                    }),
+                    "{}",
+                    walk.render()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_header_leaves_a_link_mismatch_unverifiable() {
+        use std::io::Write;
+        let dir = Scratch::new();
+        chain_with_deleted_middle(&dir.0);
+        // A probe that stops inside this comment can still parse the directives.
+        let text = std::fs::read_to_string(dir.0.join("0.log")).unwrap();
+        let (header, _) = text.split_once("\n\n").unwrap();
+        let mut file = std::fs::File::create(dir.0.join("1\u{202e}.log")).unwrap();
+        write!(file, "{header}\n# ").unwrap();
+        for _ in 0..=MAX_SEGMENT_BYTES / 8192 {
+            file.write_all(&[b'x'; 8192]).unwrap();
+        }
+        writeln!(file).unwrap();
+        drop(file);
+        for walk in reports_across_gap(&dir.0) {
+            for report in &walk.segments {
+                let findings = report.render_findings();
+                assert!(!report.ok(), "{}", walk.render());
+                assert!(
+                    report.findings.iter().any(|finding| matches!(
+                        finding,
+                        crate::chain::Finding::LinkUnverifiable { .. }
+                    )),
+                    "{findings}"
+                );
+                assert!(
+                    findings.contains(r"1\u{202e}.log") && !findings.contains('\u{202e}'),
+                    "{findings}"
+                );
+                assert!(
+                    !findings.contains("truncated") && !findings.contains("does not follow"),
+                    "{findings}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn oversized_header_is_a_damaged_segment() {
         use std::io::Write;
@@ -2176,7 +2355,7 @@ mod budget_tests {
         let (walks, damaged) = chains_in(&dir.0, None, Vocabulary::builtin()).unwrap();
         assert!(walks[0].ok());
         assert_eq!(damaged.len(), 1);
-        assert!(damaged[0].1.contains("line 1") && damaged[0].1.contains("unverifiable"));
+        assert!(damaged[0].why.contains("line 1") && damaged[0].why.contains("unverifiable"));
     }
 
     #[test]
