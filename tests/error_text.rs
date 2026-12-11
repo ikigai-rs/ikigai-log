@@ -210,6 +210,11 @@ fn findings_naming(text: &str) -> Vec<Finding> {
             last_class: Some(t()),
         },
         Finding::ExpectedHeadMissing { head: t() },
+        Finding::CouldNotRead { detail: t() },
+        Finding::LinkUnchecked {
+            link: t(),
+            unread: vec![t()].into(),
+        },
     ]
 }
 

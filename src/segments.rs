@@ -1096,12 +1096,7 @@ impl Endpoint for VerifyEndpoint {
         if !damaged.is_empty() {
             body.push_str(
                 &crate::chain::ChainReport {
-                    segments: damaged
-                        .into_iter()
-                        .map(|damage| {
-                            crate::chain::unreadable(damage.path.display().to_string(), damage.why)
-                        })
-                        .collect(),
+                    segments: damaged.into_iter().map(DamagedFile::report).collect(),
                     ..crate::chain::ChainReport::default()
                 }
                 .render(),
@@ -1153,7 +1148,10 @@ impl Endpoint for VerifyEndpoint {
                  hold). An unmarked end or an unsealed tail is reported as `noted`, not \
                  `BROKEN`: a crashed process is not a tamperer, and a verifier that cried \
                  wolf on every daemon restart would be a verifier nobody read. A segment file \
-                 whose header will not parse is reported BROKEN in every walk. Uncacheable.",
+                 whose header will not parse is reported BROKEN in every walk. A segment file \
+                 that could not be read at all (permission, a failed read) is reported \
+                 UNCHECKED, never BROKEN: nothing in it was compared, so nothing says it was \
+                 altered, and a link that runs through it is `unchecked` too. Uncacheable.",
             )
             .verb(Verb::Source)
             .verb(Verb::Meta)
@@ -1243,6 +1241,9 @@ struct DamagedFile {
     path: PathBuf,
     why: String,
     oversized_header: bool,
+    /// The file could not be read at all, as opposed to read and found wrong:
+    /// could-not-check, never a mismatch (ledger #4924).
+    unread: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1252,16 +1253,57 @@ impl DamagedFile {
             path: path.to_path_buf(),
             why,
             oversized_header,
+            unread: false,
         }
     }
 
-    fn header(path: &Path, error: Error) -> Self {
-        Self::new(
-            path,
-            error.to_string(),
-            matches!(error, Error::OverBudget { .. }),
-        )
+    /// A file the operating system would not let us read: opening or reading
+    /// it failed.
+    fn unread(path: &Path, why: String) -> Self {
+        Self {
+            unread: true,
+            ..Self::new(path, why, false)
+        }
     }
+
+    /// What reading `path` failed with: a read that failed ([`Error::Unavailable`],
+    /// from [`read_failed`]) is could-not-check, anything else is damage.
+    fn from_error(path: &Path, error: Error) -> Self {
+        match error {
+            Error::Unavailable(why) => Self::unread(path, why),
+            error => Self::new(
+                path,
+                error.to_string(),
+                matches!(error, Error::OverBudget { .. }),
+            ),
+        }
+    }
+
+    /// Its line in the report.
+    fn report(self) -> crate::chain::SegmentReport {
+        let name = self.path.display().to_string();
+        if self.unread {
+            crate::chain::could_not_read(name, self.why)
+        } else {
+            crate::chain::unreadable(name, self.why)
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// The error for an I/O failure reading `path`: [`Error::Unavailable`], so a
+/// walk can tell a file it could not read from one it read and found wrong.
+fn read_failed(path: &Path, e: &std::io::Error) -> Error {
+    Error::Unavailable(format!("{}: {e}", shown_path(path)))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn unread_files(damaged: &[DamagedFile]) -> Arc<[String]> {
+    damaged
+        .iter()
+        .filter(|damage| damage.unread)
+        .map(|damage| damage.path.display().to_string())
+        .collect()
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1276,9 +1318,17 @@ fn oversized_headers(damaged: &[DamagedFile]) -> Arc<[String]> {
 #[cfg(not(target_family = "wasm"))]
 /// Only failed link checks are ambiguous. A header that could not be read within
 /// the bound might belong at the gap, but cannot make a failed check pass.
-fn qualify_link_findings(report: &mut crate::chain::SegmentReport, headers: &Arc<[String]>) {
+///
+/// A file that could not be read at all might belong at the gap too, and then
+/// the link was never compared with it: could-not-check, not a mismatch (ledger
+/// #4924). An oversized header is damage that was read, so it still decides.
+fn qualify_link_findings(
+    report: &mut crate::chain::SegmentReport,
+    headers: &Arc<[String]>,
+    unread: &Arc<[String]>,
+) {
     use crate::chain::Finding;
-    if headers.is_empty() {
+    if headers.is_empty() && unread.is_empty() {
         return;
     }
     for finding in &mut report.findings {
@@ -1292,9 +1342,16 @@ fn qualify_link_findings(report: &mut crate::chain::SegmentReport, headers: &Arc
             }
             _ => continue,
         };
-        *finding = Finding::LinkUnverifiable {
-            link,
-            oversized_headers: Arc::clone(headers),
+        *finding = if headers.is_empty() {
+            Finding::LinkUnchecked {
+                link,
+                unread: Arc::clone(unread),
+            }
+        } else {
+            Finding::LinkUnverifiable {
+                link,
+                oversized_headers: Arc::clone(headers),
+            }
         };
     }
 }
@@ -1343,9 +1400,7 @@ fn verify_line_bounded(
     let mut bytes = Vec::new();
     let mut oversized = false;
     loop {
-        let available = reader
-            .fill_buf()
-            .map_err(|e| Error::Endpoint(format!("{}: {e}", shown_path(path))))?;
+        let available = reader.fill_buf().map_err(|e| read_failed(path, &e))?;
         if available.is_empty() {
             break;
         }
@@ -1443,17 +1498,16 @@ fn walk_file(
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) => {
-            return Err(DamagedFile::new(
+            return Err(DamagedFile::unread(
                 path,
                 format!("{}: {e}", shown_path(path)),
-                false,
             ))
         }
     };
     let mut reader = std::io::BufReader::new(file);
     let (header, header_lines) = match verify_header(&mut reader, path) {
         Ok(header) => header,
-        Err(e) => return Err(DamagedFile::header(path, e)),
+        Err(e) => return Err(DamagedFile::from_error(path, e)),
     };
     if wanted_instance.is_some_and(|want| want != header.instance) {
         return Ok(None);
@@ -1497,7 +1551,7 @@ fn walk_file(
     });
     let mut report = match crate::chain::verify_lines(header, lines, header_lines, vocab, None) {
         Ok(report) => report,
-        Err(e) => return Err(DamagedFile::new(path, e.to_string(), false)),
+        Err(e) => return Err(DamagedFile::from_error(path, e)),
     };
     let incomplete = overlong.is_some();
     if let Some((line, detail)) = overlong {
@@ -1519,7 +1573,7 @@ fn walk_file(
                 }
                 Err(Error::OverBudget { .. }) => stated_head = None,
                 Ok(None) => break,
-                Err(e) => return Err(DamagedFile::new(path, e.to_string(), false)),
+                Err(e) => return Err(DamagedFile::from_error(path, e)),
             }
         }
     }
@@ -1565,6 +1619,7 @@ fn chains_in(
         }
     }
     let oversized = oversized_headers(&damaged);
+    let unread = unread_files(&damaged);
     let walks = by_instance
         .into_values()
         .map(|chain| {
@@ -1580,7 +1635,7 @@ fn chains_in(
                 crate::chain::WalkExtent::WholeChain
             });
             for segment in &mut report.segments {
-                qualify_link_findings(segment, &oversized);
+                qualify_link_findings(segment, &oversized, &unread);
             }
             report
         })
@@ -1612,17 +1667,16 @@ fn one_segment_in(
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(e) => {
-                damaged.push(DamagedFile::new(
+                damaged.push(DamagedFile::unread(
                     &path,
                     format!("{}: {e}", shown_path(&path)),
-                    false,
                 ));
                 continue;
             }
         };
         match verify_header(&mut std::io::BufReader::new(file), &path) {
             Ok((header, _)) => headers.push((header, path)),
-            Err(e) => damaged.push(DamagedFile::header(&path, e)),
+            Err(e) => damaged.push(DamagedFile::from_error(&path, e)),
         }
     }
     let Some(instance) = headers
@@ -1688,7 +1742,11 @@ fn one_segment_in(
     if !walked.incomplete {
         crate::chain::missing_successor(&mut report, next);
     }
-    qualify_link_findings(&mut report, &oversized_headers(&damaged));
+    qualify_link_findings(
+        &mut report,
+        &oversized_headers(&damaged),
+        &unread_files(&damaged),
+    );
     Ok((
         vec![crate::chain::ChainReport {
             segments: vec![report],
