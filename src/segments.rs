@@ -130,7 +130,7 @@ pub const MAX_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Maximum total segment input a session trail reads across the directory
 /// (64 MiB). `urn:log:verify` no longer uses it: it streams one segment at a
-/// time, each under [`MAX_SEGMENT_BYTES`], and has no total bound.
+/// time, and has no total bound.
 #[cfg(not(target_family = "wasm"))]
 pub const MAX_VERIFY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -939,8 +939,17 @@ pub(crate) fn stated_head_of_file(path: &Path, header: &Header) -> Option<String
         // its header, which is exactly what h0 says.
         return Some(crate::chain::Chain::open(header).head().to_string());
     }
-    // A long tail with no seal in it: read the rest rather than guess.
-    crate::chain::head_of(&read_segment(path).ok()?)
+    // A long tail with no seal in it: scan bounded lines rather than guess.
+    #[allow(clippy::disallowed_methods)]
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut head = crate::chain::Chain::open(header).head().to_string();
+    while let Some(line) = verify_line(&mut reader, path).ok()? {
+        if let Ok(Line::Seal(seal)) = Line::parse(&line, &header.prefixes) {
+            head = seal.hash;
+        }
+    }
+    Some(head)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1130,8 +1139,8 @@ impl Endpoint for VerifyEndpoint {
         Description::new("log-verify")
             .title("Verify the log")
             .summary(
-                "Walk the hash chain (16 MiB per segment, one segment held at a time, so no \
-                 bound on the directory's total; a segment over its bound is OverBudget for \
+                "Walk the hash chain line by line (16 MiB per line and header, no directory \
+                 or segment size limit; an overlong line or header is OverBudget for \
                  the whole request, never a partial verdict) and report \
                  what it finds, one `segment <iri> OK|BROKEN` \
                  line per segment with its findings indented beneath — greppable like \
@@ -1267,32 +1276,142 @@ fn segment_paths(directory: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// Read one segment file under its own 16 MiB bound and verify it in isolation.
-///
-/// `Ok(Err(why))` is a file that is not a readable segment — it goes on the
-/// damaged list. An oversized file refuses the whole request, as it always has:
-/// no partial verdict.
+/// Read a single bounded line, including its terminator. No file-size bound.
+#[cfg(not(target_family = "wasm"))]
+fn verify_line(reader: &mut impl std::io::BufRead, path: &Path) -> Result<Option<String>> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| Error::Endpoint(format!("{}: {e}", shown_path(path))))?;
+        if available.is_empty() {
+            break;
+        }
+        let n = available
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(available.len(), |i| i + 1);
+        if bytes.len().saturating_add(n) > MAX_SEGMENT_BYTES {
+            return Err(Error::OverBudget {
+                detail: format!(
+                    "{}: log line exceeds its {}-byte read budget",
+                    shown_path(path),
+                    MAX_SEGMENT_BYTES
+                ),
+            });
+        }
+        let ended = available[n - 1] == b'\n';
+        bytes.extend_from_slice(&available[..n]);
+        reader.consume(n);
+        if ended {
+            break;
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let mut line = String::from_utf8(bytes)
+        .map_err(|e| Error::Endpoint(format!("{}: {e}", shown_path(path))))?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(Some(line))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn verify_header(reader: &mut impl std::io::BufRead, path: &Path) -> Result<(Header, usize)> {
+    let mut text = String::new();
+    let mut header_lines = 0;
+    loop {
+        let line = match verify_line(reader, path) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => return Err(e),
+        };
+        header_lines += 1;
+        if text.len().saturating_add(line.len() + 1) > MAX_SEGMENT_BYTES {
+            return Err(Error::OverBudget {
+                detail: format!(
+                    "{}: log header exceeds its {}-byte read budget",
+                    shown_path(path),
+                    MAX_SEGMENT_BYTES
+                ),
+            });
+        }
+        let blank = line.trim().is_empty();
+        text.push_str(&line);
+        text.push('\n');
+        if blank {
+            break;
+        }
+    }
+    let header = Header::parse(&text)
+        .map_err(|e| Error::Endpoint(e.to_string()))?
+        .0;
+    Ok((header, header_lines))
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Verify one file without retaining its entries. Header and line allocations are bounded.
 fn walk_file(
     path: &Path,
     wanted_instance: Option<&str>,
     vocab: &Vocabulary,
 ) -> Result<std::result::Result<Option<Walked>, String>> {
-    let text = match read_segment_with_budget(path, MAX_SEGMENT_BYTES) {
-        Ok(text) => text,
-        Err(e @ Error::OverBudget { .. }) => return Err(e),
-        Err(e) => return Ok(Err(e.to_string())),
+    #[allow(clippy::disallowed_methods)]
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) => return Ok(Err(format!("{}: {e}", shown_path(path)))),
     };
-    let header = match Header::parse(&text) {
-        Ok((header, _)) => header,
+    let mut reader = std::io::BufReader::new(file);
+    let (header, header_lines) = match verify_header(&mut reader, path) {
+        Ok(header) => header,
+        Err(e @ Error::OverBudget { .. }) => return Err(e),
         Err(e) => return Ok(Err(e.to_string())),
     };
     if wanted_instance.is_some_and(|want| want != header.instance) {
         return Ok(Ok(None));
     }
+    let prev = header.prev.clone();
+    let mut finished = false;
+    let mut stated_head = Some(crate::chain::Chain::open(&header).head().to_string());
+    let prefixes = header.prefixes.clone();
+    let lines = std::iter::from_fn(|| {
+        if finished {
+            return None;
+        }
+        match verify_line(&mut reader, path) {
+            Ok(Some(line)) => {
+                if line.starts_with("#seal ") {
+                    stated_head = match Line::parse(&line, &prefixes) {
+                        Ok(Line::Seal(seal)) => Some(seal.hash),
+                        _ => None,
+                    };
+                }
+                Some(Ok(line))
+            }
+            Ok(None) => {
+                finished = true;
+                None
+            }
+            Err(e) => {
+                finished = true;
+                Some(Err(e))
+            }
+        }
+    });
+    let report = match crate::chain::verify_lines(header, lines, header_lines, vocab, None) {
+        Ok(report) => report,
+        Err(e @ Error::OverBudget { .. }) => return Err(e),
+        Err(e) => return Ok(Err(e.to_string())),
+    };
     Ok(Ok(Some(Walked {
-        stated_head: stated_head_in(&text, &header),
-        prev: header.prev,
-        report: crate::chain::verify_segment(&text, vocab, None),
+        stated_head,
+        prev,
+        report,
     })))
 }
 
@@ -1304,12 +1423,12 @@ fn walk_file(
 /// disambiguated name is a chain of its own — which is right, since it is a
 /// different process that never claimed to continue anyone.
 ///
-/// ★ **It STREAMS.** Each file is read under its own 16 MiB bound, verified in
+/// ★ **It STREAMS.** Each file is read line by line, verified in
 /// isolation and its bytes dropped before the next is read; what crosses a
 /// rotation is the previous segment's REPORT — its name, head, level, recorded
 /// level changes and named successor — so the links are checked after the
 /// fact, in chain order, exactly as a walk over the bytes would check them.
-/// Memory is one segment plus the report being built, and the directory's
+/// Memory is bounded line and header buffers plus the reports being built, and the directory's
 /// total size does not matter: a host that never prunes can still verify.
 fn chains_in(
     directory: &Path,
@@ -1361,16 +1480,18 @@ fn one_segment_in(
     for path in segment_paths(directory) {
         match read_header(&path) {
             Ok(header) => headers.push((header, path)),
-            // A header past the probe, or none at all: read it in full, as a
-            // walk would, so a damaged file is reported in the same words.
-            Err(_) => match read_segment_with_budget(&path, MAX_SEGMENT_BYTES) {
-                Ok(text) => match Header::parse(&text) {
+            // A header past the probe is read under the same bound as a walk.
+            Err(_) => {
+                #[allow(clippy::disallowed_methods)]
+                let result = std::fs::File::open(&path)
+                    .map_err(|e| Error::Endpoint(format!("{}: {e}", shown_path(&path))))
+                    .and_then(|file| verify_header(&mut std::io::BufReader::new(file), &path));
+                match result {
                     Ok((header, _)) => headers.push((header, path)),
+                    Err(e @ Error::OverBudget { .. }) => return Err(e),
                     Err(e) => damaged.push((path, e.to_string())),
-                },
-                Err(e @ Error::OverBudget { .. }) => return Err(e),
-                Err(e) => damaged.push((path, e.to_string())),
-            },
+                }
+            }
         }
     }
     let Some(instance) = headers
@@ -1528,26 +1649,6 @@ pub(crate) fn link_order(links: &[(Prev, String)]) -> Option<Vec<usize>> {
         }
     }
     (order.len() == links.len()).then_some(order)
-}
-
-#[cfg(not(target_family = "wasm"))]
-/// The chain head a segment STATES: its last `#seal`, or h₀ over its header when
-/// nothing has been sealed yet.
-///
-/// Found by scanning backwards for the marker rather than by walking every line,
-/// because this runs once per segment purely to put the segments in order — the
-/// walk that actually recomputes the chain is [`verify_segment`].
-fn stated_head_in(text: &str, header: &Header) -> Option<String> {
-    match text.rfind("\n#seal ") {
-        Some(at) => {
-            let line = text[at + 1..].lines().next()?;
-            match Line::parse(line, &header.prefixes) {
-                Ok(Line::Seal(seal)) => Some(seal.hash),
-                _ => None,
-            }
-        }
-        None => Some(crate::chain::Chain::open(header).head().to_string()),
-    }
 }
 
 // =====================================================================================
@@ -1895,11 +1996,74 @@ mod budget_tests {
     }
 
     #[test]
-    fn the_directory_walk_has_no_total_budget_but_each_segment_keeps_its_own() {
-        // ★ Ledger #4099: the walk streams, so the directory's total is not a
-        // bound — but every file is still read under MAX_SEGMENT_BYTES, and one
-        // file over it refuses the whole request rather than give a partial
-        // verdict.
+    fn large_middle_segment_verifies() {
+        use std::io::Write;
+        let dir = Scratch::new();
+        let mut prev = Prev::Genesis;
+        for i in 0..3 {
+            let header = Header {
+                version: 1,
+                prefixes: Default::default(),
+                name: format!("urn:log:test:{i}"),
+                instance: "urn:instance:test".into(),
+                level: "https://ikigai-rs.dev/ns/log#info".into(),
+                started: Timestamp::from_millis(0),
+                prev,
+            };
+            let mut file = std::fs::File::create(dir.0.join(format!("{i}.log"))).unwrap();
+            write!(file, "{}", header.render().unwrap()).unwrap();
+            let mut chain = crate::chain::Chain::open(&header);
+            let count = if i == 1 { 17000 } else { 1 };
+            for n in 1..=count {
+                let line = format!("1970-01-01T00:00:00.000Z <https://ikigai-rs.dev/ns/log#Message> urn:test seq={n} msg=\"{}\"", "x".repeat(1000));
+                chain.advance(&line);
+                writeln!(file, "{line}").unwrap();
+            }
+            writeln!(file, "#seal 1-{count} {}", chain.head()).unwrap();
+            prev = Prev::Seal(chain.head().to_string());
+        }
+        assert!(std::fs::metadata(dir.0.join("1.log")).unwrap().len() > MAX_SEGMENT_BYTES as u64);
+        let (walks, damaged) = chains_in(&dir.0, None, Vocabulary::builtin()).unwrap();
+        assert!(damaged.is_empty());
+        assert_eq!(walks.len(), 1);
+        assert!(walks[0].ok(), "{}", walks[0].render());
+        use std::io::{Seek, SeekFrom};
+        let path = dir.0.join("1.log");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.seek(SeekFrom::Start(300)).unwrap();
+        file.write_all(b"y").unwrap();
+        drop(file);
+        let (walks, _) = chains_in(&dir.0, None, Vocabulary::builtin()).unwrap();
+        let report = walks[0].render();
+        assert!(!walks[0].ok(), "{report}");
+        assert!(
+            report.contains("urn:log:test:1")
+                && report.contains("BROKEN")
+                && report.contains("1-17000"),
+            "{report}"
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", "x".repeat(MAX_SEGMENT_BYTES)).unwrap();
+        drop(file);
+        let error = chains_in(&dir.0, None, Vocabulary::builtin())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("1.log") && error.contains("log line exceeds"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_directory_walk_has_no_total_or_segment_budget() {
+        // The directory and each segment may exceed the former file budget.
         let dir = Scratch::new();
         let vocab = Vocabulary::builtin();
         segment(&dir.0, 0);
@@ -1910,17 +2074,18 @@ mod budget_tests {
         let (walks, _) = chains_in(&dir.0, Some("urn:instance:1"), vocab).unwrap();
         assert_eq!(walks.len(), 1);
 
-        let big = vec![b'x'; MAX_SEGMENT_BYTES + 1];
-        std::fs::write(dir.0.join("2.log"), big).unwrap();
-        let refused = chains_in(&dir.0, None, vocab).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "over budget: log input exceeds its 16777216-byte read budget"
-        );
-        // `segment=` reads only headers of the rest, so an oversized OTHER file
-        // with a readable header is not read in full; a headerless one is, and
-        // refuses in the same words.
-        let refused = one_segment_in(&dir.0, "urn:log:test:0", None, vocab).unwrap_err();
-        assert!(matches!(refused, Error::OverBudget { .. }), "{refused}");
+        // Many individually bounded lines no longer refuse the whole directory.
+        use std::io::Write;
+        let path = dir.0.join("2.log");
+        segment(&dir.0, 2);
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        for _ in 0..17000 {
+            writeln!(file, "# {}", "x".repeat(1000)).unwrap();
+        }
+        drop(file);
+        let (walks, damaged) = chains_in(&dir.0, None, vocab).unwrap();
+        assert_eq!(walks.len(), 3);
+        assert!(damaged.is_empty());
+        assert!(walks.iter().all(|walk| walk.ok()));
     }
 }

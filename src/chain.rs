@@ -978,6 +978,27 @@ pub fn verify_segment(
         Err(error) => return unreadable(String::new(), error.to_string()),
     };
 
+    let header_lines = text[..offset].lines().count();
+    verify_lines(
+        header,
+        text[offset..]
+            .lines()
+            .map(|s| Ok::<_, std::convert::Infallible>(s.to_owned())),
+        header_lines,
+        vocab,
+        predecessor,
+    )
+    .unwrap()
+}
+
+/// Verify framed lines without retaining the segment's text.
+pub(crate) fn verify_lines<E>(
+    header: Header,
+    lines: impl Iterator<Item = Result<String, E>>,
+    header_lines: usize,
+    vocab: &Vocabulary,
+    predecessor: Option<(&str, &str)>,
+) -> Result<SegmentReport, E> {
     let mut findings = Vec::new();
     let mut chain = Chain::open(&header);
     let mut entries = 0u64;
@@ -1006,8 +1027,9 @@ pub fn verify_segment(
         .find(|def| def.property == LOG_SUCCESSOR)
         .map(|def| def.key.clone());
 
-    let header_lines = text[..offset].lines().count();
-    for (index, raw) in text[offset..].lines().enumerate() {
+    for (index, raw) in lines.enumerate() {
+        let raw = raw?;
+        let raw = raw.as_str();
         let number = header_lines + index + 1;
         match Line::parse(raw, &header.prefixes) {
             Ok(Line::Entry(entry)) => {
@@ -1143,7 +1165,7 @@ pub fn verify_segment(
     if let Some(predecessor) = predecessor {
         check_link(&mut report, predecessor);
     }
-    report
+    Ok(report)
 }
 
 /// Layer 3 for a segment already verified in isolation: its `@prev` against

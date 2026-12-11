@@ -1442,13 +1442,14 @@ fn segment_one_byte_over_read_budget_is_refused() {
     assert_eq!(exact.len(), 16 * 1024 * 1024);
     assert!(exact.starts_with(&text));
     file.set_len(16 * 1024 * 1024 + 1).unwrap();
-    for target in [&header.name[..], VERIFY_IRI] {
-        let result = issue(&k, req(Verb::Source, target, &[]), &Capability::root());
-        assert!(
-            matches!(result, Err(ikigai_core::Error::OverBudget { .. })),
-            "{target} must refuse a segment one byte over 16 MiB"
-        );
-    }
+    let result = issue(
+        &k,
+        req(Verb::Source, &header.name, &[]),
+        &Capability::root(),
+    );
+    assert!(matches!(result, Err(ikigai_core::Error::OverBudget { .. })));
+    let verdict = issue(&k, req(Verb::Source, VERIFY_IRI, &[]), &Capability::root()).unwrap();
+    assert!(verdict.contains("BROKEN"), "{verdict}");
 }
 
 #[test]
