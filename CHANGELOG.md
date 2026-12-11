@@ -10,8 +10,11 @@ with the first release that changes a public name.
 - `urn:log:verify` separates could-not-check from tampering (ledger #4924). A segment file that
   could not be read (permission, a failed read, gone between listing and opening) was reported
   `segment <path> BROKEN unreadable`, and the links through it as `BROKEN` mismatches; it is now
-  `segment <path> UNCHECKED could not be read` with an `unchecked` finding, the links through it
-  are `unchecked`, and the total adds `, N could not be checked`. A digest mismatch, and a file
+  `segment <path> UNCHECKED could not be read` with an `unchecked` finding, and the total adds
+  `, N could not be checked`. A failed link is `unchecked` only when an unreadable regular file
+  could be the segment missing from it: named for the same instance and stamped inside the gap
+  (or after the head, for a missing successor). A directory, another instance's file or one
+  stamped elsewhere leaves the link `BROKEN`, so a removed segment still raises the alarm. A digest mismatch, and a file
   that was read and is not a segment, stay `BROKEN`. An unreadable retention record is one
   `unchecked retention:` sentence instead of calling the segments it would account for a loss.
   New: `Finding::CouldNotRead`, `Finding::LinkUnchecked`, `Finding::is_unchecked`,

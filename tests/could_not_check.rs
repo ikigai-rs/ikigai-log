@@ -11,6 +11,13 @@
 //! (a changed entry, a damaged header) passed then, and pin that they still say
 //! `BROKEN`.
 //!
+//! An unreadable path qualifies a failed link only when it could be the segment
+//! missing from it: a regular file named for the same instance and stamped inside
+//! the gap. The last three tests (a deletion beside an unreadable directory,
+//! beside another instance's unreadable file, beside one stamped outside the gap)
+//! failed on the first head of PR 74, a5e0faf, where any unreadable file turned
+//! every failed link into `unchecked` and silenced the deletion.
+//!
 //! Public API only.
 
 use std::path::{Path, PathBuf};
@@ -352,6 +359,104 @@ fn an_unreadable_retention_record_is_not_called_a_loss() {
                 && l.contains("could not be read")
                 && l.contains("could not be checked")
         ),
+        "{report}"
+    );
+}
+
+/// The `{slug}-{stamp}` file name of the segment at `ms`, for instance `slug`.
+fn file_named(dir: &Path, slug: &str, ms: u64) -> PathBuf {
+    let stamp = Timestamp::from_millis(ms).render()[..19].replace(':', "-");
+    dir.join(format!("{slug}-{stamp}Z.log"))
+}
+
+#[test]
+fn a_deletion_beside_an_unreadable_directory_is_still_broken() {
+    // Rework of PR 74: a directory cannot be the missing segment, so it must
+    // not silence the deletion of a real one.
+    let dir = Scratch::new("deleted");
+    build(dir.path(), RetentionPolicy::default(), 2);
+    let files = segments(dir.path());
+    assert_eq!(files.len(), 3);
+    std::fs::remove_file(&files[1]).unwrap();
+    let odd = dir.path().join("zz-other.log");
+    std::fs::create_dir(&odd).unwrap();
+    let report = verify(dir.path(), &[]);
+    // The directory is still said to be unreadable…
+    assert!(
+        segment_line(&report, &odd).ends_with(" UNCHECKED could not be read"),
+        "{report}"
+    );
+    // …but the removed segment is the alarm it always was.
+    assert!(
+        segment_line(&report, &files[2]).contains(" BROKEN entries="),
+        "{report}"
+    );
+    assert!(
+        report.lines().any(|l| l.starts_with("  BROKEN @prev is ")),
+        "{report}"
+    );
+    assert!(
+        !report.contains("the chain link could not be checked"),
+        "{report}"
+    );
+    assert!(
+        report.contains("verified 2 segment(s), 2 broken\n"),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_of_another_instance_does_not_qualify_this_chain() {
+    let dir = Scratch::new("other");
+    build(dir.path(), RetentionPolicy::default(), 2);
+    let files = segments(dir.path());
+    std::fs::remove_file(&files[1]).unwrap();
+    // Stamped inside this chain's gap, but named for another instance.
+    let other = file_named(dir.path(), "someone-else", T0 + 10_000);
+    std::fs::write(&other, "# ikigai-log v1\n").unwrap();
+    if !deny_read(&other) {
+        return;
+    }
+    let report = verify(dir.path(), &[]);
+    assert!(
+        segment_line(&report, &other).ends_with(" UNCHECKED could not be read"),
+        "{report}"
+    );
+    assert!(
+        segment_line(&report, &files[2]).contains(" BROKEN entries="),
+        "{report}"
+    );
+    assert!(
+        !report.contains("the chain link could not be checked"),
+        "{report}"
+    );
+    assert!(
+        report.contains("verified 2 segment(s), 2 broken\n"),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_outside_the_gap_does_not_qualify_the_link() {
+    let dir = Scratch::new("outside");
+    build(dir.path(), RetentionPolicy::default(), 2);
+    let files = segments(dir.path());
+    std::fs::remove_file(&files[1]).unwrap();
+    // This instance's name, but stamped before the chain began.
+    let early = file_named(dir.path(), "bug-cnc", T0 - 60_000);
+    std::fs::write(&early, "# ikigai-log v1\n").unwrap();
+    if !deny_read(&early) {
+        return;
+    }
+    let report = verify(dir.path(), &[]);
+    assert!(
+        segment_line(&report, &files[2]).contains(" BROKEN entries="),
+        "{report}"
+    );
+    assert!(
+        !report.contains("the chain link could not be checked"),
         "{report}"
     );
 }

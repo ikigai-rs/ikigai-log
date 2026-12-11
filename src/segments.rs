@@ -1151,7 +1151,9 @@ impl Endpoint for VerifyEndpoint {
                  whose header will not parse is reported BROKEN in every walk. A segment file \
                  that could not be read at all (permission, a failed read) is reported \
                  UNCHECKED, never BROKEN: nothing in it was compared, so nothing says it was \
-                 altered, and a link that runs through it is `unchecked` too. Uncacheable.",
+                 altered. A failed link is `unchecked` only when such a file, named for the same \
+                 instance and stamped inside the gap, could be the missing segment; otherwise it \
+                 stays BROKEN. Uncacheable.",
             )
             .verb(Verb::Source)
             .verb(Verb::Meta)
@@ -1266,6 +1268,28 @@ impl DamagedFile {
         }
     }
 
+    /// Where this file could sit in a chain, when it could not be read and
+    /// could be a segment: a regular file whose name has a segment's shape. A
+    /// directory or a socket cannot be the missing segment, so it has no place.
+    fn place(&self) -> Option<UnreadSegment> {
+        if !self.unread {
+            return None;
+        }
+        // ambient: fs: asks whether an unreadable entry in the log's own directory is a regular file
+        #[allow(clippy::disallowed_methods)]
+        let regular = std::fs::metadata(&self.path).is_ok_and(|m| m.is_file());
+        if !regular {
+            return None;
+        }
+        let stem = self.path.file_stem()?.to_str()?;
+        let (slug, stamp) = split_file_stem(stem)?;
+        Some(UnreadSegment {
+            path: self.path.display().to_string(),
+            slug: slug.to_string(),
+            stamp,
+        })
+    }
+
     /// What reading `path` failed with: a read that failed ([`Error::Unavailable`],
     /// from [`read_failed`]) is could-not-check, anything else is damage.
     fn from_error(path: &Path, error: Error) -> Self {
@@ -1298,11 +1322,99 @@ fn read_failed(path: &Path, e: &std::io::Error) -> Error {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn unread_files(damaged: &[DamagedFile]) -> Arc<[String]> {
-    damaged
+/// A regular file that could not be read, named like a segment: the instance
+/// slug and the stamp its file name carries (ledger #4924). Only such a file
+/// could be the segment a failed link is missing.
+struct UnreadSegment {
+    path: String,
+    slug: String,
+    stamp: SegmentStamp,
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// A segment's creation stamp, `2023-11-14T22-13-20Z`, and the collision
+/// attempt the writer suffixed (`-1`, `-2`, …; 0 when none), ordered as the
+/// writer made them.
+type SegmentStamp = (String, u64);
+
+#[cfg(not(target_family = "wasm"))]
+/// Parse a stamp, `YYYY-MM-DDTHH-MM-SSZ` with an optional `-N`.
+fn parse_stamp(text: &str) -> Option<SegmentStamp> {
+    let (base, attempt) = match text.rsplit_once('-') {
+        Some((base, n)) if base.ends_with('Z') && n.bytes().all(|b| b.is_ascii_digit()) => {
+            (base, n.parse().ok()?)
+        }
+        _ => (text, 0),
+    };
+    let b = base.as_bytes();
+    let shaped = b.len() == 20
+        && b[19] == b'Z'
+        && b[10] == b'T'
+        && [4, 7, 13, 16].iter().all(|&i| b[i] == b'-')
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|&i| b[i].is_ascii_digit());
+    shaped.then(|| (base.to_string(), attempt))
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// A segment file stem, `{slug}-{stamp}`, split into its slug and stamp.
+fn split_file_stem(stem: &str) -> Option<(&str, SegmentStamp)> {
+    // The stamp is the last 20 characters, or those and a `-N` suffix.
+    let mut cut = None;
+    for (i, _) in stem.match_indices('-') {
+        if parse_stamp(&stem[i + 1..]).is_some() {
+            cut = Some(i);
+            break;
+        }
+    }
+    let cut = cut?;
+    Some((&stem[..cut], parse_stamp(&stem[cut + 1..])?))
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// The stamp a segment IRI ends with: `urn:log:{name}:{stamp}`.
+fn stamp_of_segment(iri: &str) -> Option<SegmentStamp> {
+    parse_stamp(iri.rsplit_once(':')?.1)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn unread_files(damaged: &[DamagedFile]) -> Vec<UnreadSegment> {
+    damaged.iter().filter_map(DamagedFile::place).collect()
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// The unreadable files that could sit in the gap a failed link leaves: named
+/// for `instance`, and stamped after `after` and, when there is one, before
+/// `before` (ledger #4924). Anything else cannot be the missing segment, so it
+/// leaves the link `BROKEN`.
+fn could_fill(
+    unread: &[UnreadSegment],
+    instance: &str,
+    after: &str,
+    before: Option<&str>,
+) -> Arc<[String]> {
+    let slug = crate::writer::slug(
+        instance
+            .strip_prefix(crate::config::INSTANCE_NS)
+            .unwrap_or(instance),
+    );
+    let Some(after) = stamp_of_segment(after) else {
+        return Arc::from([]);
+    };
+    let before = match before.map(stamp_of_segment) {
+        Some(None) => return Arc::from([]),
+        Some(Some(stamp)) => Some(stamp),
+        None => None,
+    };
+    unread
         .iter()
-        .filter(|damage| damage.unread)
-        .map(|damage| damage.path.display().to_string())
+        .filter(|file| {
+            file.slug == slug
+                && file.stamp > after
+                && before.as_ref().is_none_or(|before| &file.stamp < before)
+        })
+        .map(|file| file.path.clone())
         .collect()
 }
 
@@ -1321,38 +1433,49 @@ fn oversized_headers(damaged: &[DamagedFile]) -> Arc<[String]> {
 ///
 /// A file that could not be read at all might belong at the gap too, and then
 /// the link was never compared with it: could-not-check, not a mismatch (ledger
-/// #4924). An oversized header is damage that was read, so it still decides.
+/// #4924). Only a regular file named for the same instance and stamped inside
+/// the gap qualifies ([`could_fill`]): an unreadable file anywhere else cannot
+/// be the missing segment, so a deletion stays `BROKEN` beside it. An oversized
+/// header is damage that was read, so it still decides.
 fn qualify_link_findings(
     report: &mut crate::chain::SegmentReport,
     headers: &Arc<[String]>,
-    unread: &Arc<[String]>,
+    unread: &[UnreadSegment],
 ) {
     use crate::chain::Finding;
     if headers.is_empty() && unread.is_empty() {
         return;
     }
+    let (name, instance) = (report.name.clone(), report.instance.clone());
     for finding in &mut report.findings {
-        let link = match finding {
+        let (link, after, before) = match finding {
             Finding::PrevMismatch { predecessor, .. }
-            | Finding::UnexpectedGenesis { predecessor } => {
-                format!("@prev does not match the head of <{predecessor}>")
-            }
-            Finding::MissingSuccessor { successor, .. } => {
-                format!("the named successor <{successor}> is missing from its expected position")
-            }
+            | Finding::UnexpectedGenesis { predecessor } => (
+                format!("@prev does not match the head of <{predecessor}>"),
+                predecessor.clone(),
+                Some(name.as_str()),
+            ),
+            Finding::MissingSuccessor { after, successor } => (
+                format!("the named successor <{successor}> is missing from its expected position"),
+                after.clone(),
+                None,
+            ),
             _ => continue,
         };
-        *finding = if headers.is_empty() {
-            Finding::LinkUnchecked {
-                link,
-                unread: Arc::clone(unread),
-            }
-        } else {
-            Finding::LinkUnverifiable {
+        if !headers.is_empty() {
+            *finding = Finding::LinkUnverifiable {
                 link,
                 oversized_headers: Arc::clone(headers),
-            }
-        };
+            };
+            continue;
+        }
+        let fillers = could_fill(unread, &instance, &after, before);
+        if !fillers.is_empty() {
+            *finding = Finding::LinkUnchecked {
+                link,
+                unread: fillers,
+            };
+        }
     }
 }
 
@@ -2460,5 +2583,25 @@ mod budget_tests {
         assert_eq!(walks.len(), 3);
         assert!(damaged.is_empty());
         assert!(walks.iter().all(|walk| walk.ok()));
+    }
+
+    #[test]
+    fn a_segment_file_stem_splits_into_slug_and_stamp() {
+        assert_eq!(
+            split_file_stem("bug-cnc-2023-11-14T22-13-20Z"),
+            Some(("bug-cnc", ("2023-11-14T22-13-20Z".to_string(), 0)))
+        );
+        assert_eq!(
+            split_file_stem("serve-64213-2023-11-14T22-13-20Z-12"),
+            Some(("serve-64213", ("2023-11-14T22-13-20Z".to_string(), 12)))
+        );
+        assert_eq!(split_file_stem("zz-other"), None);
+        assert_eq!(split_file_stem("2023-11-14T22-13-20Z"), None);
+        assert_eq!(
+            stamp_of_segment("urn:log:bug:cnc:2023-11-14T22-13-20Z-2"),
+            Some(("2023-11-14T22-13-20Z".to_string(), 2))
+        );
+        // The writer's tenth collision sorts after its second.
+        assert!(parse_stamp("2023-11-14T22-13-20Z-10") > parse_stamp("2023-11-14T22-13-20Z-2"));
     }
 }

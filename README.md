@@ -546,10 +546,16 @@ A segment file that could not be read at all — no read permission, a read that
 failed, a file gone between the listing and the open — is reported as
 `segment <path> UNCHECKED could not be read`, with an `unchecked` finding that
 quotes the operating system, never as `BROKEN`: no byte of it was compared, so
-nothing says it was altered (ledger #4924). A link that runs through it (the
-`@prev` after it, the rotation before it) is `unchecked` rather than a mismatch,
-since the file that may complete it was never read; the segment carrying that link
-reports `UNCHECKED` unless it is also broken for a reason of its own. The total
+nothing says it was altered (ledger #4924). A failed link (an `@prev` that does
+not match, a named successor that is not here) is `unchecked` rather than a
+mismatch only when an unreadable file could be the segment that belongs in that
+gap: a regular file whose name is this instance's and whose stamp sorts between
+the two segments around the link, or after the head for a missing successor. The
+segment carrying that link then reports `UNCHECKED` unless it is also broken for a
+reason of its own. Any other unreadable path (a directory, a socket, another
+instance's file, a file stamped outside the gap) is still reported `UNCHECKED`
+itself but leaves the link `BROKEN`: it cannot be the missing segment, so a
+deletion beside it is still the alarm. The total
 adds `, N could not be checked`, so an unchecked chain never reads as verified,
 and `grep BROKEN` still finds only what was found wrong. An unreadable retention
 record says so in one `unchecked retention:` sentence instead of calling the
