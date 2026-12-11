@@ -3,7 +3,13 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
-## Unreleased (0.16.1: breaking, see Upgrading)
+## Unreleased (0.16.1)
+
+### Changed
+
+- **Upgrade:** `urn:log:verify` now verifies segments larger than 16 MiB line by line; directories older releases refused can now return a chain verdict. Persisted data is unchanged. An overlong line or header damages its segment and leaves the chain across it unverifiable.
+
+## 0.16.0 (breaking, see Upgrading)
 
 ### Added
 
@@ -14,7 +20,7 @@ with the first release that changes a public name.
   counted in `log:Dropped`. Vocabulary: `log:Swap`, `log:swappedSpace`, `log:swapCount`
   (`swaps=`), `log:swappedAtMs` (`swapped-at=`), `log:declarationDigest` (`declaration=`). The
   published `/ns/log` needs a deploy at release.
-- Requires `ikigai-core` 0.5.11 (was 0.5.7). The crate and `owl:versionInfo` are 0.16.1.
+- Requires `ikigai-core` 0.5.11 (was 0.5.7). The crate and `owl:versionInfo` are 0.16.0.
 - Retention for closed segments (ledger #4812): a `[retention]` table in `log.toml`
   (`max_segments`, `max_age_millis`, `max_bytes`, `archive`), `RetentionPolicy`,
   `LogConfig::with_retention` and `LogHandle::retention_error`. A retired segment is moved to
@@ -41,8 +47,6 @@ with the first release that changes a public name.
   published `/ns/log` needs a deploy at release.
 
 ### Changed
-
-- **Upgrade:** `urn:log:verify` now verifies segments larger than 16 MiB line by line; directories older releases refused can now return a chain verdict. Persisted data is unchanged.
 
 - `log:verb` has domain `log:Entry`, not `log:Access`: ikigai-core 0.5.11 writes a `verb=`
   column on the kernel's own entries, and the narrower domain would have typed each of them a

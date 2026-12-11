@@ -1350,12 +1350,18 @@ pub(crate) struct ChainWalk {
 
 impl ChainWalk {
     /// Link `report`, verified in isolation, to the segment walked before it.
-    pub(crate) fn push(&mut self, mut report: SegmentReport) {
-        if let Some(previous) = self.reports.last() {
-            check_link(&mut report, (&previous.name, &previous.head));
-        }
-        if let Some(previous) = self.reports.last_mut() {
-            link_adjacent(previous, &mut report);
+    pub(crate) fn push(&mut self, report: SegmentReport) {
+        self.push_with_link(report, true);
+    }
+
+    pub(crate) fn push_with_link(&mut self, mut report: SegmentReport, link: bool) {
+        if link {
+            if let Some(previous) = self.reports.last() {
+                check_link(&mut report, (&previous.name, &previous.head));
+            }
+            if let Some(previous) = self.reports.last_mut() {
+                link_adjacent(previous, &mut report);
+            }
         }
         self.reports.push(report);
     }
