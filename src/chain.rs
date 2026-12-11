@@ -470,6 +470,13 @@ pub enum Finding {
         /// The successor that is not here.
         successor: String,
     },
+    /// A failed link check that an unreadable, oversized header could explain.
+    LinkUnverifiable {
+        /// What did not match.
+        link: String,
+        /// Files whose headers exceeded the verification bound.
+        oversized_headers: std::sync::Arc<[String]>,
+    },
     /// Two adjacent segments ran at different levels and no SEALED entry in
     /// either records that change. **The omission check**: the chain would
     /// otherwise bless the hole as perfectly intact.
@@ -630,6 +637,19 @@ impl fmt::Display for Finding {
                 shown(after),
                 shown(successor)
             ),
+            Finding::LinkUnverifiable {
+                link,
+                oversized_headers,
+            } => {
+                write!(f, "the chain link is unverifiable: {} and a segment may be hidden by oversized headers in ", shown(link))?;
+                for (i, path) in oversized_headers.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "<{}>", shown(path))?;
+                }
+                Ok(())
+            }
             Finding::UnbracketedLevelChange {
                 from_segment,
                 from,
@@ -978,6 +998,27 @@ pub fn verify_segment(
         Err(error) => return unreadable(String::new(), error.to_string()),
     };
 
+    let header_lines = text[..offset].lines().count();
+    verify_lines(
+        header,
+        text[offset..]
+            .lines()
+            .map(|s| Ok::<_, std::convert::Infallible>(s.to_owned())),
+        header_lines,
+        vocab,
+        predecessor,
+    )
+    .unwrap()
+}
+
+/// Verify framed lines without retaining the segment's text.
+pub(crate) fn verify_lines<E>(
+    header: Header,
+    lines: impl Iterator<Item = Result<String, E>>,
+    header_lines: usize,
+    vocab: &Vocabulary,
+    predecessor: Option<(&str, &str)>,
+) -> Result<SegmentReport, E> {
     let mut findings = Vec::new();
     let mut chain = Chain::open(&header);
     let mut entries = 0u64;
@@ -1006,8 +1047,9 @@ pub fn verify_segment(
         .find(|def| def.property == LOG_SUCCESSOR)
         .map(|def| def.key.clone());
 
-    let header_lines = text[..offset].lines().count();
-    for (index, raw) in text[offset..].lines().enumerate() {
+    for (index, raw) in lines.enumerate() {
+        let raw = raw?;
+        let raw = raw.as_str();
         let number = header_lines + index + 1;
         match Line::parse(raw, &header.prefixes) {
             Ok(Line::Entry(entry)) => {
@@ -1143,7 +1185,7 @@ pub fn verify_segment(
     if let Some(predecessor) = predecessor {
         check_link(&mut report, predecessor);
     }
-    report
+    Ok(report)
 }
 
 /// Layer 3 for a segment already verified in isolation: its `@prev` against
@@ -1328,12 +1370,18 @@ pub(crate) struct ChainWalk {
 
 impl ChainWalk {
     /// Link `report`, verified in isolation, to the segment walked before it.
-    pub(crate) fn push(&mut self, mut report: SegmentReport) {
-        if let Some(previous) = self.reports.last() {
-            check_link(&mut report, (&previous.name, &previous.head));
-        }
-        if let Some(previous) = self.reports.last_mut() {
-            link_adjacent(previous, &mut report);
+    pub(crate) fn push(&mut self, report: SegmentReport) {
+        self.push_with_link(report, true);
+    }
+
+    pub(crate) fn push_with_link(&mut self, mut report: SegmentReport, link: bool) {
+        if link {
+            if let Some(previous) = self.reports.last() {
+                check_link(&mut report, (&previous.name, &previous.head));
+            }
+            if let Some(previous) = self.reports.last_mut() {
+                link_adjacent(previous, &mut report);
+            }
         }
         self.reports.push(report);
     }

@@ -3,7 +3,13 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
-## Unreleased (0.16.0: breaking, see Upgrading)
+## Unreleased (0.16.1)
+
+### Changed
+
+- **Upgrade:** `urn:log:verify` now verifies segments larger than 16 MiB line by line; directories older releases refused can now return a chain verdict. Persisted data is unchanged. An overlong line or header damages its segment and leaves the chain across it unverifiable.
+
+## 0.16.0 (breaking, see Upgrading)
 
 ### Added
 

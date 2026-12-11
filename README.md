@@ -383,18 +383,15 @@ gap is bracketed by an always-land marker**:
 
 Segment Source reads (both raw log and Turtle), piped transreption, and piped
 verification accept at most **16 MiB (16,777,216 bytes)** of segment input.
-`urn:log:verify` over a directory **streams**: it reads one segment at a time, each
-under that 16 MiB bound, verifies it, and drops its bytes before reading the next.
-What crosses a rotation is the previous segment's report (name, head, level,
-recorded level changes, named successor), so memory is one segment plus the report
-being built, and the directory's total size is not bounded: a host that never
-prunes can always verify. There is no time budget on the walk either; it is linear
-in the bytes the host itself wrote. `segment=` reads the segment it names and its
-predecessor in full, and only the header and last seal of every other segment, and
-reports that one segment. These limits apply before parsing and window filtering.
-Exceeding a limit returns `OverBudget`; no truncated segment or partial
-verification verdict is returned. Exactly the limit is accepted. This is not a cap
-on parsed output size.
+`urn:log:verify` over a directory **streams** each segment line by line. Each line
+and the header are limited to 16 MiB, but the file and directory are not. The
+reader holds bounded line and header buffers; reports, findings, seal hashes and
+segment paths can grow with the input. There is no entry, total byte, or time
+budget on the walk. `segment=` verifies the segment it names and its predecessor,
+and reads the header and last seal of every other segment. An overlong line or
+header returns `OverBudget` naming the path, without a partial verdict. Piped
+verification and other whole-input limits apply before parsing and filtering.
+Exactly the limit is accepted. This is not a cap on parsed output size.
 
 Rotation's best-effort verification uses the same per-segment bound for each of
 its two inputs. An unreadable or over-budget input is recorded as `log:ChainBroken`
