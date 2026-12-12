@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-log/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-log/security/advisories/new) |
-| Last reviewed | 2026-12-09 |
+| Last reviewed | 2026-12-11 |
 
 ## What it emits that people read
 
@@ -40,9 +40,15 @@ This is a library a host uses to write and read its log. People read its files w
   infer from the time. Tested in `tests/swap.rs`: the line is one parsed entry with those
   keys, and the segment verifies.
 - **The verify report** from `urn:log:verify` (`ChainReport::render` in `src/chain.rs`,
-  `text/plain`): one `segment <iri> OK|BROKEN entries=… seals=… level=… prev=… signed=… head=…`
-  line per segment, each finding indented under it and prefixed `BROKEN` or `noted`, and a last
-  line `verified N segment(s), M broken`. Asked to check an expected head (`head=` or
+  `text/plain`): one `segment <iri> OK|BROKEN|UNCHECKED entries=… seals=… level=… prev=… signed=… head=…`
+  line per segment, each finding indented under it and prefixed `BROKEN`, `unchecked` or
+  `noted`, and a last line `verified N segment(s), M broken`, which adds `, K could not be
+  checked` when some could not be. A segment file that could not be read at all is one
+  `segment <path> UNCHECKED could not be read` line with an `unchecked could not be read, …`
+  finding quoting the operating system's reason; it is never called `BROKEN`, because nothing in
+  it was compared (ledger #4924). A failed link reads `unchecked the chain link could not be
+  checked: …` only when an unreadable regular file named for the same instance and stamped
+  inside the gap could be the missing segment; otherwise it stays `BROKEN`. Asked to check an expected head (`head=` or
   `entries=`), it adds one `expected OK|BROKEN head=… entries=…` line before the total with
   its findings indented under it, and the total gains `, expected head not reached` when it
   was not. Each finding is a sentence (`Finding`'s `Display`):
@@ -50,7 +56,9 @@ This is a library a host uses to write and read its log. People read its files w
 - **Retention sentences** (`src/retention.rs`): after a chain's report `urn:log:verify` may add
   lines beginning `noted retention:`, each one sentence, for example `noted retention: 3 segments
   of urn:ikigai:instance:x were moved out by retention, and the first remaining segment's @prev
-  equals the last recorded seal sha256:…`. `urn:log:retention` answers the policy, a preview and
+  equals the last recorded seal sha256:…`, or, when the record is there but could not be read,
+  one line beginning `unchecked retention:` that says what could not be checked and quotes the
+  operating system's reason. `urn:log:retention` answers the policy, a preview and
   the record as text or Turtle. A retention failure is one `log:Error` entry with
   `reason=retention-failed` and a message, one sentence that says what this run did and did
   not do, for example `segment … could not be moved to …: …; this run retired nothing before
@@ -88,8 +96,9 @@ Verified by reading the source:
   same way, the bidirectional formatting characters included, so quoted text cannot reorder the
   sentence around it on screen.
 - Timestamps are fixed-width ISO 8601 in UTC with milliseconds and a `Z`.
-- The verify report says its outcome in words: `OK` or `BROKEN` per segment, `BROKEN` or `noted`
-  per finding, and a total; an unsigned segment says `signed=none` rather than leaving it out.
+- The verify report says its outcome in words: `OK`, `BROKEN` or `UNCHECKED` per segment,
+  `BROKEN`, `unchecked` or `noted` per finding, and a total; a file that could not be read, or
+  a link only such a file could complete, is said to be unchecked in words, apart from what was found altered; an unsigned segment says `signed=none` rather than leaving it out.
   A finding names the sequence numbers or segments involved and says what they mean.
 - No color, no terminal control sequences and no markup are written into a segment, its own
   or a logged value's.
@@ -119,6 +128,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Quoted input in errors, findings and endpoint answers | Pass | `tests/error_text.rs`, run by `cargo test` with the tools and date above. Checks control/bidirectional character escaping and unchanged printable text, including streaming errors and report segment names; does not evaluate error comprehension. |
 | Timestamp bounds and payload round trips | Pass | `tests/audit_3436.rs`: `out_of_format_timestamps_are_refused_before_writing` and `timestamp_endpoints_and_payloads_survive_lines_and_turtle`, run by `cargo test` with the tools and date above. Checks printable rejection beyond year 9999 and supported timestamp/payload round trips; no assistive technology check. |
 | Damaged-file report | Pass | `tests/audit_904.rs`: `r8_a_damaged_segment_in_the_directory_is_reported`, run by `cargo test` with the tools and date above. Checks a `segment … BROKEN` line for a damaged file, not its presentation by a host. |
+| Could-not-check apart from tampering in the verify report | Pass | `tests/could_not_check.rs`, run by `cargo test` on 2026-12-11 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4924 branch; CI repeats it. Checks that a digest mismatch says `BROKEN … the entries hash to`, that an unreadable segment, a failed read and the links through them say `UNCHECKED`/`unchecked` in words with the reason and never `BROKEN`, that the total says `could not be checked`, that an unreadable retention record is one `unchecked retention:` sentence, and that a deleted segment beside an unreadable directory, another instance's unreadable file or one stamped outside the gap still says `BROKEN`. The permission cases run on Unix as a non-root user only. Checks wording, not comprehension; no assistive technology. |
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
@@ -139,7 +149,7 @@ testing. The user impacts below remain unevaluated:
   as a long sequence of characters, depending on its settings.
 - **Findings are grouped by indentation.** A finding belongs to the segment line above it only
   because it is indented two spaces, whose announcement depends on the screen reader and its
-  settings; its own `BROKEN` or `noted` word survives.
+  settings; its own `BROKEN`, `unchecked` or `noted` word survives.
 - **Terse columns.** A line is CURIEs and `key=value` pairs (`dur=12` carries no unit on the
   line); what a key means is in `src/vocabulary.ttl`, not in the file a person is reading.
 - **A parenthesized plural** ends the verify report (`verified 1 segment(s), 0 broken`), whose
@@ -177,3 +187,5 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-11-02 | Log lines escape bidirectional formatting characters; the limitation row is removed. |
 | 2026-11-12 | Record current format-test results and blocked accessibility checks with evidence and scope. |
 | 2026-11-21 | The tool-call line, its error text and its test row are listed. |
+| 2026-12-11 | The verify report says `UNCHECKED`/`unchecked` for what could not be read, apart from `BROKEN`; its test row is listed. |
+| 2026-12-11 | A link reads `unchecked` only when an unreadable file could fill its gap; a deletion beside any other unreadable path still reads `BROKEN`. |

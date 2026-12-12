@@ -575,6 +575,10 @@ mod native {
         /// Lines that could not be read: not UTF-8, too long, or not a
         /// tombstone line.
         pub(crate) damaged: usize,
+        /// Why the record file, which is there, could not be read, or could
+        /// not be read to its end: then what it says was not checked (ledger
+        /// #4924). An absent record is no record, not this.
+        pub(crate) unread: Option<String>,
     }
 
     impl Record {
@@ -595,8 +599,14 @@ mod native {
         let mut record = Record::default();
         // ambient: fs: reads the log's own record file of retired segments
         #[allow(clippy::disallowed_methods)]
-        let Ok(file) = std::fs::File::open(record_path(directory, instance)) else {
-            return record;
+        let path = record_path(directory, instance);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return record,
+            Err(e) => {
+                record.unread = Some(format!("{}: {e}", shown_path(&path)));
+                return record;
+            }
         };
         let mut reader = std::io::BufReader::new(file);
         let prefixes = record_prefixes();
@@ -607,8 +617,8 @@ mod native {
             let cut = match bounded_line(&mut reader, &mut buffer, LINE_BUDGET) {
                 Ok(Some(cut)) => cut,
                 Ok(None) => break,
-                Err(_) => {
-                    record.damaged += 1;
+                Err(e) => {
+                    record.unread = Some(format!("{}: {e}", shown_path(&path)));
                     break;
                 }
             };
@@ -1280,6 +1290,18 @@ mod native {
         let accounted: Vec<&RetiredSegment> =
             record.segments.iter().filter(|r| !present(r)).collect();
         let mut notes = Vec::new();
+        if let Some(why) = &record.unread {
+            // Said instead of the sentences below, which would read a record
+            // that was never read as one that holds nothing, and call what it
+            // accounts for a loss (ledger #4924).
+            notes.push(format!(
+                "unchecked retention: the retention record for {who} could not be read, so \
+                 whether retention moved out any segment before the first one here could not \
+                 be checked: {}",
+                shown(why),
+            ));
+            return notes;
+        }
         if record.damaged > 0 {
             notes.push(format!(
                 "noted retention: the retention record for {who} is damaged: {} line{} could \

@@ -590,7 +590,7 @@ impl LogHandle {
             // An entry, not an exception: an exception would be caught by
             // whatever was rotating and the fact would leave no trace, and the
             // failure belongs in the record it is a failure of.
-            for broken in report.segments.iter().filter(|s| !s.ok()) {
+            for broken in report.segments.iter().filter(|s| s.is_broken()) {
                 let mut entry = Entry::new(now, CHAIN_BROKEN_CLASS, broken.name.clone())
                     .with("expected", broken.head.clone())
                     .with(

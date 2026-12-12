@@ -7,6 +7,22 @@ with the first release that changes a public name.
 
 ### Changed
 
+- `urn:log:verify` separates could-not-check from tampering (ledger #4924). A segment file that
+  could not be read (permission, a failed read, gone between listing and opening) was reported
+  `segment <path> BROKEN unreadable`, and the links through it as `BROKEN` mismatches; it is now
+  `segment <path> UNCHECKED could not be read` with an `unchecked` finding, and the total adds
+  `, N could not be checked`. A failed link is `unchecked` only when an unreadable regular file
+  could be the segment missing from it: named for the same instance and stamped inside the gap
+  (or after the head, for a missing successor). A directory, another instance's file or one
+  stamped elsewhere leaves the link `BROKEN`, so a removed segment still raises the alarm. A digest mismatch, and a file
+  that was read and is not a segment, stay `BROKEN`. An unreadable retention record is one
+  `unchecked retention:` sentence instead of calling the segments it would account for a loss.
+  New: `Finding::CouldNotRead`, `Finding::LinkUnchecked`, `Finding::is_unchecked`,
+  `Finding::verdict`, `SegmentReport::is_broken`, `SegmentReport::is_unchecked` and
+  `ChainReport::unchecked`. `SegmentReport::ok` is false for an unchecked segment, and
+  `ChainReport::broken` counts only broken ones. A rotation writes `log:ChainBroken` only for a
+  broken predecessor.
+
 - **Upgrade:** `urn:log:verify` now verifies segments larger than 16 MiB line by line; directories older releases refused can now return a chain verdict. Persisted data is unchanged. An overlong line or header damages its segment and leaves the chain across it unverifiable.
 
 ## 0.16.0 (breaking, see Upgrading)

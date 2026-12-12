@@ -477,6 +477,28 @@ pub enum Finding {
         /// Files whose headers exceeded the verification bound.
         oversized_headers: std::sync::Arc<[String]>,
     },
+    /// The segment's file could not be read at all — permission, a failed read,
+    /// gone between the listing and the open — so nothing in it was checked.
+    ///
+    /// **Could not check, not breaking** (ledger #4924): no byte was read, so no
+    /// digest was compared and nothing was found altered. It is not OK either:
+    /// the segment reports `UNCHECKED`, and [`SegmentReport::ok`] is false. A
+    /// file whose bytes were read and are wrong is [`Finding::Malformed`] and
+    /// breaking; only a read that failed lands here.
+    CouldNotRead {
+        /// What the operating system said, with the path.
+        detail: String,
+    },
+    /// A failed link check that a segment file which could not be read could
+    /// explain: the segment that belongs at the link may be that file. **Could
+    /// not check, not breaking**, for the reason [`Finding::CouldNotRead`] is
+    /// not: the link was never compared with the file that may complete it.
+    LinkUnchecked {
+        /// What did not match.
+        link: String,
+        /// Files that could not be read.
+        unread: std::sync::Arc<[String]>,
+    },
     /// Two adjacent segments ran at different levels and no SEALED entry in
     /// either records that change. **The omission check**: the chain would
     /// otherwise bless the hole as perfectly intact.
@@ -566,11 +588,41 @@ impl Finding {
     /// gets read and one that gets ignored: a daemon that was killed leaves an
     /// unmarked end on every restart, and a tool that called that "BROKEN" would
     /// train its operator to disregard the word.
+    ///
+    /// A finding that something could not be checked is not breaking either —
+    /// see [`Finding::is_unchecked`] — but unlike a noted one it keeps its
+    /// segment from verifying.
     pub fn is_breaking(&self) -> bool {
         !matches!(
             self,
-            Finding::UnmarkedEnd { .. } | Finding::UnsealedTail { .. }
+            Finding::UnmarkedEnd { .. }
+                | Finding::UnsealedTail { .. }
+                | Finding::CouldNotRead { .. }
+                | Finding::LinkUnchecked { .. }
         )
+    }
+
+    /// Whether this finding says something could not be checked — a file that
+    /// could not be read, or a link that runs through one — rather than that
+    /// something was found wrong (ledger #4924). An unreachable source is not
+    /// tampering and is never reported as a mismatch; it is not verified either.
+    pub fn is_unchecked(&self) -> bool {
+        matches!(
+            self,
+            Finding::CouldNotRead { .. } | Finding::LinkUnchecked { .. }
+        )
+    }
+
+    /// The word a report line puts before this finding: `BROKEN`, `unchecked`
+    /// or `noted`.
+    pub fn verdict(&self) -> &'static str {
+        if self.is_breaking() {
+            "BROKEN"
+        } else if self.is_unchecked() {
+            "unchecked"
+        } else {
+            "noted"
+        }
     }
 }
 
@@ -643,6 +695,27 @@ impl fmt::Display for Finding {
             } => {
                 write!(f, "the chain link is unverifiable: {} and a segment may be hidden by oversized headers in ", shown(link))?;
                 for (i, path) in oversized_headers.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "<{}>", shown(path))?;
+                }
+                Ok(())
+            }
+            Finding::CouldNotRead { detail } => write!(
+                f,
+                "could not be read, so nothing in it was checked and nothing is said about \
+                 whether it was altered: {}",
+                shown(detail)
+            ),
+            Finding::LinkUnchecked { link, unread } => {
+                write!(
+                    f,
+                    "the chain link could not be checked: {}, and the segment that belongs \
+                     there may be one that could not be read: ",
+                    shown(link)
+                )?;
+                for (i, path) in unread.iter().enumerate() {
                     if i != 0 {
                         f.write_str(", ")?;
                     }
@@ -754,26 +827,32 @@ impl SegmentReport {
         self.instance.is_empty() && self.level.is_empty()
     }
 
-    /// Whether the segment verified — no BREAKING finding. See
-    /// [`Finding::is_breaking`] for why that is not "no findings".
+    /// Whether the segment verified — no BREAKING finding, and nothing that
+    /// could not be checked. See [`Finding::is_breaking`] for why that is not
+    /// "no findings", and [`Finding::is_unchecked`] for why a file that could
+    /// not be read is neither verified nor broken.
     pub fn ok(&self) -> bool {
-        !self.findings.iter().any(Finding::is_breaking)
+        !self.is_broken() && !self.is_unchecked()
     }
 
-    /// The findings as lines, each prefixed `BROKEN` or `noted`.
+    /// Whether the segment carries a BREAKING finding: something was found
+    /// wrong, as opposed to not checked.
+    pub fn is_broken(&self) -> bool {
+        self.findings.iter().any(Finding::is_breaking)
+    }
+
+    /// Whether the segment is not broken but something about it could not be
+    /// checked: its file could not be read, or a link runs through a file that
+    /// could not be.
+    pub fn is_unchecked(&self) -> bool {
+        !self.is_broken() && self.findings.iter().any(Finding::is_unchecked)
+    }
+
+    /// The findings as lines, each prefixed `BROKEN`, `unchecked` or `noted`.
     pub fn render_findings(&self) -> String {
         self.findings
             .iter()
-            .map(|finding| {
-                format!(
-                    "{} {finding}\n",
-                    if finding.is_breaking() {
-                        "BROKEN"
-                    } else {
-                        "noted"
-                    }
-                )
-            })
+            .map(|finding| format!("{} {finding}\n", finding.verdict()))
             .collect()
     }
 }
@@ -874,23 +953,46 @@ impl ChainReport {
 
     /// How many segments carry a breaking finding.
     pub fn broken(&self) -> usize {
-        self.segments.iter().filter(|s| !s.ok()).count()
+        self.segments.iter().filter(|s| s.is_broken()).count()
     }
 
-    /// The greppable report: one `segment <iri> OK|BROKEN …` line per segment,
-    /// each finding indented beneath the segment it belongs to, and a total.
+    /// How many segments are not broken but could not be checked (ledger
+    /// #4924): counted apart from [`ChainReport::broken`], because a file that
+    /// could not be read is not a file that was found altered.
+    pub fn unchecked(&self) -> usize {
+        self.segments.iter().filter(|s| s.is_unchecked()).count()
+    }
+
+    /// The greppable report: one `segment <iri> OK|BROKEN|UNCHECKED …` line per
+    /// segment, each finding indented beneath the segment it belongs to, and a
+    /// total.
     ///
     /// Shaped for `grep`, like everything else in this crate: `grep '^segment'`
-    /// is the summary and `grep BROKEN` is the alarm.
+    /// is the summary and `grep BROKEN` is the alarm. `UNCHECKED` is a file
+    /// that could not be read, or a link that runs through one (ledger #4924):
+    /// not verified, and not called altered either, so it never matches the
+    /// alarm. The total then adds `, N could not be checked`.
     pub fn render(&self) -> String {
         let mut out = String::new();
         for report in &self.segments {
             if report.is_unreadable() {
                 // No header, so no level, instance, chain link or head to state
                 // — and stating defaults for them would read as facts.
+                // Bytes that were read and are not a segment are damage; a
+                // file that could not be read was not checked at all.
                 out.push_str(&format!(
-                    "segment {} BROKEN unreadable\n",
-                    shown(&report.name)
+                    "segment {} {}\n",
+                    shown(&report.name),
+                    if report.is_unchecked()
+                        && report
+                            .findings
+                            .iter()
+                            .any(|f| matches!(f, Finding::CouldNotRead { .. }))
+                    {
+                        "UNCHECKED could not be read"
+                    } else {
+                        "BROKEN unreadable"
+                    }
                 ));
                 for line in report.render_findings().lines() {
                     out.push_str(&format!("  {line}\n"));
@@ -900,7 +1002,13 @@ impl ChainReport {
             out.push_str(&format!(
                 "segment {} {} entries={} seals={} level={} prev={}",
                 shown(&report.name),
-                if report.ok() { "OK" } else { "BROKEN" },
+                if report.is_broken() {
+                    "BROKEN"
+                } else if report.is_unchecked() {
+                    "UNCHECKED"
+                } else {
+                    "OK"
+                },
                 report.entries,
                 report.seals,
                 shown(&report.level),
@@ -938,20 +1046,21 @@ impl ChainReport {
             }
             out.push('\n');
             for finding in &self.findings {
-                out.push_str(&format!(
-                    "  {} {finding}\n",
-                    if finding.is_breaking() {
-                        "BROKEN"
-                    } else {
-                        "noted"
-                    }
-                ));
+                out.push_str(&format!("  {} {finding}\n", finding.verdict()));
             }
         }
+        let unchecked = self.unchecked();
         out.push_str(&format!(
-            "verified {} segment(s), {} broken{}\n",
+            "verified {} segment(s), {} broken{}{}\n",
             self.segments.len(),
             self.broken(),
+            // Only when there are some, so every report that could be read in
+            // full keeps the total it always had.
+            if unchecked > 0 {
+                format!(", {unchecked} could not be checked")
+            } else {
+                String::new()
+            },
             if self.findings.iter().any(Finding::is_breaking) {
                 ", expected head not reached"
             } else {
@@ -1230,6 +1339,16 @@ pub(crate) fn unreadable(name: String, detail: String) -> SegmentReport {
         successor: None,
         level_changes: Vec::new(),
         findings: vec![Finding::Malformed { line: 1, detail }],
+    }
+}
+
+/// The report for a segment file that could not be read at all: nothing in it
+/// was checked, and it says so rather than calling it damaged (ledger #4924).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn could_not_read(name: String, detail: String) -> SegmentReport {
+    SegmentReport {
+        findings: vec![Finding::CouldNotRead { detail }],
+        ..unreadable(name, String::new())
     }
 }
 
