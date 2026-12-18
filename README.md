@@ -781,11 +781,22 @@ parsing:
 | `bytes=` | `log:byteCount` | bytes sent back |
 | `dur=` | `log:durationMs` | milliseconds |
 | `wait=` | `log:waitMs` | reported store evaluation queue times in milliseconds, summed |
+| `eval=` | `log:evalMs` | reported store evaluation time in milliseconds; never `dur=` less `wait=` |
+| `budget=` | `log:budgetMs` | the time budget the request ran under, in milliseconds |
 | `principal=` | `log:onBehalfOf` | the authenticated principal, or `anon` |
 | `credential=` | `log:credentialKind` | `log:passkey`, `log:clientCertificate`, `log:socketOwner` or `log:anonymous`, as an IRI |
 | `grant=` | `log:grant` | the grant that authorized the call, as an IRI |
 | `q=` | `log:servedQuery` | the served arguments, percent-encoded `name=value` pairs joined by `&` |
 | `needs=` | `log:neededCapability` | only beside `outcome=denied`, and only when the door knows: the capability IRIs the request lacked, percent-encoded and space-separated |
+| `trace=` | `log:traceId` | an authenticated caller's W3C trace id, 32 lowercase hex digits |
+| `trace-span=` | `log:traceSpanId` | the door span's own W3C span id, 16 lowercase hex digits |
+| `trace-parent=` | `log:traceParentId` | the caller's W3C parent id, 16 lowercase hex digits |
+
+`Access::trace(W3cContext, span)` writes the last three, at the end of the line,
+when an authenticated caller sent a valid W3C trace context. `W3cContext` has the
+shape of `ikigai-wire`'s parsed `traceparent`; this crate parses nothing. They are
+spelled `trace-span=` and `trace-parent=` because `span=` and `parent=` already
+mean core's internal `u64` spans (`log:span`, `log:parentSpan`) to every reader.
 
 ```rust
 let doors = AccessLog::new(handle, clock);
@@ -826,7 +837,9 @@ discloses nothing new.
   named for one (`content`, `body`, `cookie`, `authorization`, or any name holding
   `session`, `token`, `password` or `secret`) is left out of `q=`. An anonymous
   caller is `Caller::Anonymous`, which carries no data: its line says
-  `principal=anon` and nothing more, with no address and no fingerprint. In the
+  `principal=anon` and nothing more, with no address and no fingerprint, and
+  no `trace=` columns, because a caller-chosen trace id would correlate one
+  person's requests. In the
   graph that is the literal `"anon"` and no `prov:Delegation`, because there is
   no agent to name.
 * **Long fields are cut and marked.** The subject and each free-text column (`q=` and `needs=` included) are

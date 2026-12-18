@@ -5,6 +5,25 @@ with the first release that changes a public name.
 
 ## Unreleased (0.16.1)
 
+### Added
+
+- Door tracing, step 2 (ledger #5116): the door line can say where a request sits in an
+  operator's OpenTelemetry trace, and how its time was budgeted and spent. `Access::trace(W3cContext,
+  span)` writes `trace=` (32 hex digits), `trace-span=` and `trace-parent=` (16 each) at the end of
+  the line, lowercase, never truncated or widened, and only for an authenticated caller with a
+  valid context; an anonymous caller's context is never written. `Access::eval_ms` writes `eval=`
+  and `Access::budget_ms` writes `budget=`. Vocabulary: `log:traceId`, `log:traceSpanId`,
+  `log:traceParentId`, `log:evalMs`, `log:budgetMs`. New: `W3cContext` (the shape of
+  `ikigai-wire`'s parsed context; this crate parses nothing), `TRACE_KEY`, `TRACE_SPAN_KEY`,
+  `TRACE_PARENT_KEY`, `EVAL_KEY`, `BUDGET_KEY`. The published `/ns/log` needs a deploy at release.
+- The W3C span and parent columns are `trace-span=` and `trace-parent=`, not the `span=` and
+  `parent=` the design note names: those keys already mean core's internal `u64` spans
+  (`log:span`, `log:parentSpan`, `xsd:integer`) to this and every earlier release, so a W3C id
+  there would become an ill-typed `log:span` in every reader instead of an undeclared column.
+- **Upgrade:** additive. An older reader parses the new columns as ordinary `key=value` columns,
+  verifies the segment unchanged, and transrepts them under `logkey:` with `log:undeclaredKey`.
+  No stored data is migrated.
+
 ### Changed
 
 - `urn:log:verify` separates could-not-check from tampering (ledger #4924). A segment file that

@@ -358,7 +358,7 @@ log:Access a rdfs:Class ;
     log:minLevel log:info ;
     log:subjectPredicate log:requested ;
     rdfs:label "Access" ;
-    rdfs:comment "One request a host's door served: who asked (log:onBehalfOf, and log:credentialKind for how the door knew), what they asked for (the subject column, log:door, log:verb, log:servedQuery), under which grant (log:grant), and how it went (log:outcome, log:byteCount, log:durationMs, log:waitMs, and on a refusal log:neededCapability). The kernel's own entries for the same request carry the same principal, because the door issues it with a per-call tracer for that caller. At log:info, the day-to-day default, so the record of who did what lands unless an operator turns the dial down to warn or error, and NOT always-land: a refused authority is already a log:CapabilityDenied, which is." .
+    rdfs:comment "One request a host's door served: who asked (log:onBehalfOf, and log:credentialKind for how the door knew), what they asked for (the subject column, log:door, log:verb, log:servedQuery), under which grant (log:grant), and how it went (log:outcome, log:byteCount, log:durationMs, log:waitMs, log:evalMs under log:budgetMs, and on a refusal log:neededCapability), and, when an authenticated caller sent a valid W3C trace context, where it sits in that caller's trace (log:traceId, log:traceSpanId, log:traceParentId). The kernel's own entries for the same request carry the same principal, because the door issues it with a per-call tracer for that caller. At log:info, the day-to-day default, so the record of who did what lands unless an operator turns the dial down to warn or error, and NOT always-land: a refused authority is already a log:CapabilityDenied, which is." .
 
 log:requested a rdf:Property ;
     rdfs:domain log:Entry ;
@@ -441,6 +441,41 @@ log:neededCapability a rdf:Property ;
     rdfs:range xsd:string ;
     rdfs:label "neededCapability" ;
     rdfs:comment "The capabilities a refused request lacked, as the door knew them: capability IRIs separated by single spaces, each percent-encoded to ASCII as the subject is, so none holds a space. Written only beside `outcome=denied`, and only when the door knows which scope was missing; a request that was served lacked nothing. It tells a request that used an old spelling of a scope from any other refusal. Capability IRIs are already public, in every endpoint's description and the catalog, so it discloses nothing new. A plain literal, as log:servedQuery is, because it is cut at ikigai_log::MAX_FIELD bytes and ended with `…` when it is cut, and a cut IRI is not an IRI. NOT log:deniedScope: that is the kernel's own `denied=` column on a log:CapabilityDenied, and this is what a host's door said on its own line." .
+
+log:evalMs a rdf:Property ;
+    log:keyName "eval" ;
+    rdfs:domain log:Access ;
+    rdfs:range xsd:integer ;
+    rdfs:label "evalMs" ;
+    rdfs:comment "Milliseconds the store reported spending on evaluation for this request, summed as log:waitMs is. Only what the store reported: never log:durationMs less log:waitMs, which also holds rendering and cached reads. Absent when nothing reported." .
+
+log:budgetMs a rdf:Property ;
+    log:keyName "budget" ;
+    rdfs:domain log:Access ;
+    rdfs:range xsd:integer ;
+    rdfs:label "budgetMs" ;
+    rdfs:comment "The time budget, in milliseconds, the request's evaluation ran under, when the host stamped one. Absent when none was." .
+
+log:traceId a rdf:Property ;
+    log:keyName "trace" ;
+    rdfs:domain log:Access ;
+    rdfs:range xsd:string ;
+    rdfs:label "traceId" ;
+    rdfs:comment "The W3C Trace Context trace id the caller sent, 32 lowercase hex digits, byte for byte: never truncated, never widened. Joins this door line to the caller's OpenTelemetry trace. Written only for an authenticated caller with a valid context: an anonymous caller's trace id would correlate one person's requests, so it is never written. Not related to core's internal ids (log:span, log:parentSpan) and never derived from them." .
+
+log:traceSpanId a rdf:Property ;
+    log:keyName "trace-span" ;
+    rdfs:domain log:Access ;
+    rdfs:range xsd:string ;
+    rdfs:label "traceSpanId" ;
+    rdfs:comment "The door span's own W3C span id, 16 lowercase hex digits, drawn from the OS random source for this request, and the id of the span exported for this line. Its column is trace-span=, not span=: span= is core's internal u64 span, log:span, an xsd:integer every reader already maps there. Never core's span counter." .
+
+log:traceParentId a rdf:Property ;
+    log:keyName "trace-parent" ;
+    rdfs:domain log:Access ;
+    rdfs:range xsd:string ;
+    rdfs:label "traceParentId" ;
+    rdfs:comment "The W3C parent id the caller sent, 16 lowercase hex digits: the caller's own span, which the door span is a child of. Its column is trace-parent=, not parent=: parent= is core's internal parent span, log:parentSpan, from which log:invoked edges are joined. NOT a source of log:invoked: the caller's span is not in this log." .
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Sessions and tool calls — an agent's trail, one line per tool call
