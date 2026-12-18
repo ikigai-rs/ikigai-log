@@ -182,9 +182,10 @@ mod writer;
 mod tests;
 
 pub use access::{
-    is_withheld, Access, AccessError, AccessLog, Caller, Credential, Grant, WaitTally,
-    ANONYMOUS_CREDENTIAL, CLIENT_CERTIFICATE_CREDENTIAL, CUT_MARKER, DENIED_OUTCOME, MAX_FIELD,
-    MAX_GRANT_LEN, PASSKEY_CREDENTIAL, SOCKET_OWNER_CREDENTIAL, WAIT_KEY, WITHHELD_ARGUMENTS,
+    is_withheld, Access, AccessError, AccessLog, Caller, Credential, Grant, W3cContext, WaitTally,
+    ANONYMOUS_CREDENTIAL, BUDGET_KEY, CLIENT_CERTIFICATE_CREDENTIAL, CUT_MARKER, DENIED_OUTCOME,
+    EVAL_KEY, MAX_FIELD, MAX_GRANT_LEN, PASSKEY_CREDENTIAL, SOCKET_OWNER_CREDENTIAL, TRACE_KEY,
+    TRACE_PARENT_KEY, TRACE_SPAN_KEY, WAIT_KEY, WITHHELD_ARGUMENTS,
 };
 pub use chain::{
     head_of, split_signature, tagged, verify_chain, verify_chain_to, verify_segment, Chain,

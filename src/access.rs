@@ -37,6 +37,23 @@
 //! when evaluations run concurrently. Zero means a report arrived; an absent
 //! column means nothing reported. [`WaitTally::new`] collects without logging.
 //!
+//! ## Joining an operator's trace
+//!
+//! When an authenticated caller sent a valid W3C `traceparent`, the door hands
+//! its ids and the door span's own fresh id to [`Access::trace`], and the line
+//! ends with three fixed-width lowercase hex columns:
+//!
+//! ```text
+//! … credential=https://ikigai-rs.dev/ns/log#passkey trace=4bf92f3577b34da6a3ce929d0e0e4736 trace-span=53995c3f42cd8ad8 trace-parent=00f067aa0ba902b7
+//! ```
+//!
+//! They are spelled `trace-span=` and `trace-parent=`, never `span=` and
+//! `parent=`: those columns are core's internal `u64` spans (`log:span`,
+//! `log:parentSpan`, `xsd:integer`), and every reader already maps them there.
+//! The W3C ids travel beside the internal ones and never inside them.
+//! [`Access::budget_ms`] and [`Access::eval_ms`] add `budget=` and `eval=`
+//! (ledger #5116).
+//!
 //! ## What is never written
 //!
 //! The rules are this helper's, so no host has to remember them:
@@ -49,6 +66,9 @@
 //!   carries no data, so its line holds `principal=anon` and
 //!   `credential=…#anonymous` and nothing more: no address, no fingerprint. Keep
 //!   the door's own name ([`Access::new`]'s `door`) to a name for the door.
+//!   A trace id is chosen by the caller and can follow one person across
+//!   requests, so an anonymous caller's line never carries `trace=`,
+//!   `trace-span=` or `trace-parent=`, whatever [`Access::trace`] was given.
 //!
 //! ## Long fields are cut, and the cut is marked
 //!
@@ -70,6 +90,59 @@ use crate::WriteError;
 
 /// The store queueing trace note and its log column.
 pub const WAIT_KEY: &str = "wait";
+
+/// The door line's `budget=` column: the time budget, in milliseconds, the
+/// request's evaluation ran under, when one was stamped.
+pub const BUDGET_KEY: &str = "budget";
+
+/// The door line's `eval=` column: milliseconds spent evaluating, as the store
+/// reported it. Never derived from `dur=` and `wait=`.
+pub const EVAL_KEY: &str = "eval";
+
+/// The door line's `trace=` column: the caller's W3C trace id, 32 lowercase hex
+/// digits.
+pub const TRACE_KEY: &str = "trace";
+
+/// The door line's `trace-span=` column: the door span's own W3C span id, 16
+/// lowercase hex digits. Not `span=`, which is core's internal span.
+pub const TRACE_SPAN_KEY: &str = "trace-span";
+
+/// The door line's `trace-parent=` column: the caller's W3C parent id, 16
+/// lowercase hex digits. Not `parent=`, which is core's internal parent span.
+pub const TRACE_PARENT_KEY: &str = "trace-parent";
+
+/// A caller's W3C Trace Context, already parsed: the shape of `ikigai-wire`'s
+/// `W3cContext`, whose strict `traceparent` parser is the only one. This crate
+/// parses nothing; a host copies the parsed fields in.
+///
+/// `tracestate` has no field: it is dropped at the door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct W3cContext {
+    /// The 128-bit trace id, byte for byte as the caller sent it.
+    pub trace_id: [u8; 16],
+    /// The caller's 64-bit span id, the door span's parent.
+    pub parent_id: [u8; 8],
+    /// Bit 0 of the caller's flags. Not written on the line.
+    pub sampled: bool,
+}
+
+impl W3cContext {
+    /// Neither id is all zero, which W3C Trace Context calls invalid.
+    pub fn is_valid(&self) -> bool {
+        self.trace_id != [0; 16] && self.parent_id != [0; 8]
+    }
+}
+
+/// Lowercase hex, two digits a byte, the only spelling W3C allows.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)] as char);
+        out.push(DIGITS[usize::from(b & 0xf)] as char);
+    }
+    out
+}
 
 /// Sums reported evaluation queue times for one traced request.
 ///
@@ -354,6 +427,9 @@ pub struct Access {
     bytes: Option<u64>,
     duration_ms: Option<u64>,
     wait_ms: Option<u64>,
+    eval_ms: Option<u64>,
+    budget_ms: Option<u64>,
+    trace: Option<(W3cContext, [u8; 8])>,
     grant: Option<Grant>,
     arguments: Vec<(String, String)>,
     needs: Vec<String>,
@@ -385,6 +461,9 @@ impl Access {
             bytes: None,
             duration_ms: None,
             wait_ms: None,
+            eval_ms: None,
+            budget_ms: None,
+            trace: None,
             grant: None,
             arguments: Vec::new(),
             needs: Vec::new(),
@@ -410,6 +489,38 @@ impl Access {
     #[must_use]
     pub fn wait_ms(mut self, wait_ms: u64) -> Access {
         self.wait_ms = Some(wait_ms);
+        self
+    }
+
+    /// Milliseconds the store reported spending on evaluation, as `eval=`. Only
+    /// what the store reported: never `dur=` less `wait=`, which also holds
+    /// rendering and cached reads.
+    #[must_use]
+    pub fn eval_ms(mut self, eval_ms: u64) -> Access {
+        self.eval_ms = Some(eval_ms);
+        self
+    }
+
+    /// The time budget, in milliseconds, the request ran under, as `budget=`.
+    #[must_use]
+    pub fn budget_ms(mut self, budget_ms: u64) -> Access {
+        self.budget_ms = Some(budget_ms);
+        self
+    }
+
+    /// The caller's W3C trace context and the door span's own id, `span`: 8
+    /// bytes the host drew from the OS random source for this request, never
+    /// core's span counter. Written as `trace=`, `trace-span=` and
+    /// `trace-parent=` at the end of the line, in lowercase hex, never
+    /// truncated or widened.
+    ///
+    /// Written only for a [`Caller::Authenticated`]: an anonymous caller's
+    /// context is left out, because a trace id can correlate one person's
+    /// requests. A context with an all-zero id, or an all-zero `span`, is no
+    /// context, as W3C says, and writes nothing.
+    #[must_use]
+    pub fn trace(mut self, context: W3cContext, span: [u8; 8]) -> Access {
+        self.trace = Some((context, span));
         self
     }
 
@@ -481,6 +592,12 @@ impl Access {
         if let Some(wait) = self.wait_ms {
             entry = entry.with(WAIT_KEY, wait.to_string());
         }
+        if let Some(eval) = self.eval_ms {
+            entry = entry.with(EVAL_KEY, eval.to_string());
+        }
+        if let Some(budget) = self.budget_ms {
+            entry = entry.with(BUDGET_KEY, budget.to_string());
+        }
         entry = entry
             .with(PRINCIPAL_KEY, self.caller.principal())
             .with("credential", self.caller.credential());
@@ -507,6 +624,14 @@ impl Access {
             .collect();
         if self.outcome == DENIED_OUTCOME && !needs.is_empty() {
             entry = entry.with("needs", cut(needs.join(" ")));
+        }
+        if let (Some((context, span)), Caller::Authenticated { .. }) = (&self.trace, &self.caller) {
+            if context.is_valid() && *span != [0; 8] {
+                entry = entry
+                    .with(TRACE_KEY, hex(&context.trace_id))
+                    .with(TRACE_SPAN_KEY, hex(span))
+                    .with(TRACE_PARENT_KEY, hex(&context.parent_id));
+            }
         }
         Ok(entry)
     }
