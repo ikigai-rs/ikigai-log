@@ -1,4 +1,4 @@
-//! Door tracing, step 2 (ledger #5116): the door line's `trace=`, `trace-span=`,
+//! Door tracing, step 2 (ledger #5116): the door line's `trace-id=`, `trace-span=`,
 //! `trace-parent=`, `budget=` and `eval=` columns.
 //!
 //! Each test parses or transrepts what was written, as `tests/access.rs` does.
@@ -11,7 +11,7 @@ use ikigai_core::{Clock, Time};
 use ikigai_log::{
     to_triples, verify_segment, Access, AccessLog, Caller, ClosureSink, Credential, Entry, Header,
     Line, LogConfig, LogHandle, Options, Principal, Vocabulary, W3cContext, ACCESS_CLASS,
-    BUDGET_KEY, EVAL_KEY, LOG_KEY_NS, LOG_NS, TRACE_KEY, TRACE_PARENT_KEY, TRACE_SPAN_KEY,
+    BUDGET_KEY, EVAL_KEY, LOG_KEY_NS, LOG_NS, TRACE_ID_KEY, TRACE_PARENT_KEY, TRACE_SPAN_KEY,
 };
 use oxrdf::{NamedOrBlankNode, Term, Triple};
 
@@ -159,7 +159,7 @@ fn the_new_columns_parse_and_transrept_as_log_properties() {
     let line = &door_lines(&text)[0];
     assert_eq!(line.get(EVAL_KEY), Some("31"));
     assert_eq!(line.get(BUDGET_KEY), Some("5000"));
-    assert_eq!(line.get(TRACE_KEY), Some(TRACE_HEX));
+    assert_eq!(line.get(TRACE_ID_KEY), Some(TRACE_HEX));
     assert_eq!(line.get(TRACE_SPAN_KEY), Some(SPAN_HEX));
     assert_eq!(line.get(TRACE_PARENT_KEY), Some(PARENT_HEX));
     // The trace columns end the line, so a grep or a script that reads the
@@ -167,7 +167,7 @@ fn the_new_columns_parse_and_transrept_as_log_properties() {
     let keys: Vec<&str> = line.fields.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         keys[keys.len() - 3..],
-        [TRACE_KEY, TRACE_SPAN_KEY, TRACE_PARENT_KEY]
+        [TRACE_ID_KEY, TRACE_SPAN_KEY, TRACE_PARENT_KEY]
     );
     // Core's internal span columns are not written on a door line.
     assert_eq!(line.get("span"), None);
@@ -188,17 +188,17 @@ fn the_new_columns_parse_and_transrept_as_log_properties() {
         ("evalMs", "31", XSD_INTEGER),
         ("budgetMs", "5000", XSD_INTEGER),
         (
-            "traceId",
+            "w3cTraceId",
             TRACE_HEX,
             "http://www.w3.org/2001/XMLSchema#string",
         ),
         (
-            "traceSpanId",
+            "w3cSpanId",
             SPAN_HEX,
             "http://www.w3.org/2001/XMLSchema#string",
         ),
         (
-            "traceParentId",
+            "w3cParentId",
             PARENT_HEX,
             "http://www.w3.org/2001/XMLSchema#string",
         ),
@@ -241,8 +241,14 @@ fn span_and_parent_were_already_core_spans_to_every_reader() {
         assert_eq!(then.property, format!("{LOG_NS}{property}"));
         assert_eq!(then.range.as_deref(), Some(XSD_INTEGER));
     }
+    for ours in ["traceId", "trace"] {
+        assert!(
+            current.key(ours).is_none(),
+            "`{ours}=` is left for a trace ikigai records"
+        );
+    }
     for key in [
-        TRACE_KEY,
+        TRACE_ID_KEY,
         TRACE_SPAN_KEY,
         TRACE_PARENT_KEY,
         BUDGET_KEY,
@@ -298,7 +304,7 @@ fn an_older_reader_reads_the_new_columns_as_ordinary_columns() {
     for (key, value) in [
         (EVAL_KEY, "31"),
         (BUDGET_KEY, "5000"),
-        (TRACE_KEY, TRACE_HEX),
+        (TRACE_ID_KEY, TRACE_HEX),
         (TRACE_SPAN_KEY, SPAN_HEX),
         (TRACE_PARENT_KEY, PARENT_HEX),
     ] {
@@ -360,7 +366,7 @@ fn an_anonymous_or_invalid_context_writes_no_trace_column() {
     let lines = door_lines(&text);
     assert_eq!(lines.len(), 4);
     for line in &lines {
-        for key in [TRACE_KEY, TRACE_SPAN_KEY, TRACE_PARENT_KEY] {
+        for key in [TRACE_ID_KEY, TRACE_SPAN_KEY, TRACE_PARENT_KEY] {
             assert_eq!(line.get(key), None, "{line:?}");
         }
     }
@@ -385,10 +391,31 @@ fn the_ids_are_fixed_width_lowercase_hex() {
         .trace(context, [0xFF; 8])
         .entry()
         .unwrap();
-    assert_eq!(entry.get(TRACE_KEY), Some("ab".repeat(16).as_str()));
+    assert_eq!(entry.get(TRACE_ID_KEY), Some("ab".repeat(16).as_str()));
     assert_eq!(entry.get(TRACE_SPAN_KEY), Some("ff".repeat(8).as_str()));
     assert_eq!(entry.get(TRACE_PARENT_KEY), Some("01".repeat(8).as_str()));
     // `sampled` decides export, not the record: an unsampled context is still
     // written, and the flag itself is not.
     assert_eq!(entry.fields.len(), 8, "{:?}", entry.fields);
+}
+
+/// The trace columns end the line even when it carries every optional column
+/// before them, and a zero that was measured is written, not left out.
+#[test]
+fn the_trace_columns_follow_every_other_column() {
+    let entry = Access::new(at(T0), "urn:cms:page:home", "web", "GET", "denied", alice())
+        .eval_ms(0)
+        .budget_ms(0)
+        .argument("lang", "en")
+        .needs("urn:cap:cms:read")
+        .trace(context(), bytes(SPAN_HEX))
+        .entry()
+        .unwrap();
+    let keys: Vec<&str> = entry.fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys[keys.len() - 5..],
+        ["q", "needs", TRACE_ID_KEY, TRACE_SPAN_KEY, TRACE_PARENT_KEY]
+    );
+    assert_eq!(entry.get(EVAL_KEY), Some("0"));
+    assert_eq!(entry.get(BUDGET_KEY), Some("0"));
 }

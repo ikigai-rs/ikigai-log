@@ -151,13 +151,16 @@ pub const HASH_ALGORITHM: &str = ikigai_sign::HASH_ALG_SHA256;
 /// ```
 pub fn tagged(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(HASH_ALGORITHM.len() + 1 + digest.len() * 2);
-    out.push_str(HASH_ALGORITHM);
-    out.push(':');
+    format!("{HASH_ALGORITHM}:{}", hex(&digest))
+}
+
+/// Lowercase hex, two digits a byte: this crate's one encoder.
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
 }

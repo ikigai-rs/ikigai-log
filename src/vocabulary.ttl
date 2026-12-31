@@ -358,7 +358,7 @@ log:Access a rdfs:Class ;
     log:minLevel log:info ;
     log:subjectPredicate log:requested ;
     rdfs:label "Access" ;
-    rdfs:comment "One request a host's door served: who asked (log:onBehalfOf, and log:credentialKind for how the door knew), what they asked for (the subject column, log:door, log:verb, log:servedQuery), under which grant (log:grant), and how it went (log:outcome, log:byteCount, log:durationMs, log:waitMs, log:evalMs under log:budgetMs, and on a refusal log:neededCapability), and, when an authenticated caller sent a valid W3C trace context, where it sits in that caller's trace (log:traceId, log:traceSpanId, log:traceParentId). The kernel's own entries for the same request carry the same principal, because the door issues it with a per-call tracer for that caller. At log:info, the day-to-day default, so the record of who did what lands unless an operator turns the dial down to warn or error, and NOT always-land: a refused authority is already a log:CapabilityDenied, which is." .
+    rdfs:comment "One request a host's door served: who asked (log:onBehalfOf, and log:credentialKind for how the door knew), what they asked for (the subject column, log:door, log:verb, log:servedQuery), under which grant (log:grant), and how it went (log:outcome, log:byteCount, log:durationMs, log:waitMs, log:evalMs under log:budgetMs, and on a refusal log:neededCapability), and, when an authenticated caller sent a valid W3C trace context, where it sits in that caller's trace (log:w3cTraceId, log:w3cSpanId, log:w3cParentId). The kernel's own entries for the same request carry the same principal, because the door issues it with a per-call tracer for that caller. At log:info, the day-to-day default, so the record of who did what lands unless an operator turns the dial down to warn or error, and NOT always-land: a refused authority is already a log:CapabilityDenied, which is." .
 
 log:requested a rdf:Property ;
     rdfs:domain log:Entry ;
@@ -444,10 +444,10 @@ log:neededCapability a rdf:Property ;
 
 log:evalMs a rdf:Property ;
     log:keyName "eval" ;
-    rdfs:domain log:Access ;
+    rdfs:domain log:Entry ;
     rdfs:range xsd:integer ;
     rdfs:label "evalMs" ;
-    rdfs:comment "Milliseconds the store reported spending on evaluation for this request, summed as log:waitMs is. Only what the store reported: never log:durationMs less log:waitMs, which also holds rendering and cached reads. Absent when nothing reported." .
+    rdfs:comment "Milliseconds the store reported spending on evaluation: on a log:Access the total its host handed over for the request, on any other entry that entry's own note. The domain is log:Entry, as log:waitMs has, because a store's note lands on its own log:Resolution line as well. Only what the store reported: never log:durationMs less log:waitMs, which also holds rendering and cached reads. Absent when nothing reported." .
 
 log:budgetMs a rdf:Property ;
     log:keyName "budget" ;
@@ -456,25 +456,25 @@ log:budgetMs a rdf:Property ;
     rdfs:label "budgetMs" ;
     rdfs:comment "The time budget, in milliseconds, the request's evaluation ran under, when the host stamped one. Absent when none was." .
 
-log:traceId a rdf:Property ;
-    log:keyName "trace" ;
+log:w3cTraceId a rdf:Property ;
+    log:keyName "trace-id" ;
     rdfs:domain log:Access ;
     rdfs:range xsd:string ;
-    rdfs:label "traceId" ;
-    rdfs:comment "The W3C Trace Context trace id the caller sent, 32 lowercase hex digits, byte for byte: never truncated, never widened. Joins this door line to the caller's OpenTelemetry trace. Written only for an authenticated caller with a valid context: an anonymous caller's trace id would correlate one person's requests, so it is never written. Not related to core's internal ids (log:span, log:parentSpan) and never derived from them." .
+    rdfs:label "w3cTraceId" ;
+    rdfs:comment "The W3C Trace Context trace id the caller sent, 32 lowercase hex digits, byte for byte: never truncated, never widened. Joins this door line to the caller's OpenTelemetry trace. Its column is trace-id=, not trace=: trace= is left for a trace ikigai itself records. Written only for an authenticated caller with a valid context: an anonymous caller's trace id would correlate one person's requests, so it is never written. Not related to core's internal ids (log:span, log:parentSpan) and never derived from them." .
 
-log:traceSpanId a rdf:Property ;
+log:w3cSpanId a rdf:Property ;
     log:keyName "trace-span" ;
     rdfs:domain log:Access ;
     rdfs:range xsd:string ;
-    rdfs:label "traceSpanId" ;
+    rdfs:label "w3cSpanId" ;
     rdfs:comment "The door span's own W3C span id, 16 lowercase hex digits, drawn from the OS random source for this request, and the id of the span exported for this line. Its column is trace-span=, not span=: span= is core's internal u64 span, log:span, an xsd:integer every reader already maps there. Never core's span counter." .
 
-log:traceParentId a rdf:Property ;
+log:w3cParentId a rdf:Property ;
     log:keyName "trace-parent" ;
     rdfs:domain log:Access ;
     rdfs:range xsd:string ;
-    rdfs:label "traceParentId" ;
+    rdfs:label "w3cParentId" ;
     rdfs:comment "The W3C parent id the caller sent, 16 lowercase hex digits: the caller's own span, which the door span is a child of. Its column is trace-parent=, not parent=: parent= is core's internal parent span, log:parentSpan, from which log:invoked edges are joined. NOT a source of log:invoked: the caller's span is not in this log." .
 
 # ═══════════════════════════════════════════════════════════════════════════

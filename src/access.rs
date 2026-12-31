@@ -44,11 +44,11 @@
 //! ends with three fixed-width lowercase hex columns:
 //!
 //! ```text
-//! … credential=https://ikigai-rs.dev/ns/log#passkey trace=4bf92f3577b34da6a3ce929d0e0e4736 trace-span=53995c3f42cd8ad8 trace-parent=00f067aa0ba902b7
+//! … credential=https://ikigai-rs.dev/ns/log#passkey trace-id=4bf92f3577b34da6a3ce929d0e0e4736 trace-span=53995c3f42cd8ad8 trace-parent=00f067aa0ba902b7
 //! ```
 //!
-//! They are spelled `trace-span=` and `trace-parent=`, never `span=` and
-//! `parent=`: those columns are core's internal `u64` spans (`log:span`,
+//! The `trace-` names are all the caller's. `trace=` is left for a trace ikigai
+//! itself records, and `span=` and `parent=` are core's internal `u64` spans (`log:span`,
 //! `log:parentSpan`, `xsd:integer`), and every reader already maps them there.
 //! The W3C ids travel beside the internal ones and never inside them.
 //! [`Access::budget_ms`] and [`Access::eval_ms`] add `budget=` and `eval=`
@@ -67,7 +67,7 @@
 //!   `credential=…#anonymous` and nothing more: no address, no fingerprint. Keep
 //!   the door's own name ([`Access::new`]'s `door`) to a name for the door.
 //!   A trace id is chosen by the caller and can follow one person across
-//!   requests, so an anonymous caller's line never carries `trace=`,
+//!   requests, so an anonymous caller's line never carries `trace-id=`,
 //!   `trace-span=` or `trace-parent=`, whatever [`Access::trace`] was given.
 //!
 //! ## Long fields are cut, and the cut is marked
@@ -81,6 +81,7 @@ use std::sync::{Arc, Mutex};
 
 use ikigai_core::{Clock, TraceEvent, Tracer};
 
+use crate::chain::hex;
 use crate::endpoints::LogHandle;
 use crate::line::{is_iri, shown, Entry, Timestamp};
 use crate::tool_call::Session;
@@ -99,9 +100,9 @@ pub const BUDGET_KEY: &str = "budget";
 /// reported it. Never derived from `dur=` and `wait=`.
 pub const EVAL_KEY: &str = "eval";
 
-/// The door line's `trace=` column: the caller's W3C trace id, 32 lowercase hex
-/// digits.
-pub const TRACE_KEY: &str = "trace";
+/// The door line's `trace-id=` column: the caller's W3C trace id, 32 lowercase hex
+/// digits. Not `trace=`, which is left for a trace ikigai itself records.
+pub const TRACE_ID_KEY: &str = "trace-id";
 
 /// The door line's `trace-span=` column: the door span's own W3C span id, 16
 /// lowercase hex digits. Not `span=`, which is core's internal span.
@@ -131,17 +132,6 @@ impl W3cContext {
     pub fn is_valid(&self) -> bool {
         self.trace_id != [0; 16] && self.parent_id != [0; 8]
     }
-}
-
-/// Lowercase hex, two digits a byte, the only spelling W3C allows.
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(DIGITS[usize::from(b >> 4)] as char);
-        out.push(DIGITS[usize::from(b & 0xf)] as char);
-    }
-    out
 }
 
 /// Sums reported evaluation queue times for one traced request.
@@ -510,7 +500,7 @@ impl Access {
 
     /// The caller's W3C trace context and the door span's own id, `span`: 8
     /// bytes the host drew from the OS random source for this request, never
-    /// core's span counter. Written as `trace=`, `trace-span=` and
+    /// core's span counter. Written as `trace-id=`, `trace-span=` and
     /// `trace-parent=` at the end of the line, in lowercase hex, never
     /// truncated or widened.
     ///
@@ -518,6 +508,20 @@ impl Access {
     /// context is left out, because a trace id can correlate one person's
     /// requests. A context with an all-zero id, or an all-zero `span`, is no
     /// context, as W3C says, and writes nothing.
+    ///
+    /// ```
+    /// use ikigai_log::{Access, Caller, Credential, Principal, Timestamp, W3cContext};
+    ///
+    /// let caller = Caller::authenticated(Principal::new("urn:agent:alice")?, Credential::Passkey);
+    /// let context = W3cContext { trace_id: [0xAB; 16], parent_id: [0x01; 8], sampled: true };
+    /// let entry = Access::new(Timestamp::from_millis(0), "urn:x:page", "web", "GET", "ok", caller)
+    ///     .trace(context, [0xFF; 8])
+    ///     .entry()?;
+    /// assert_eq!(entry.get("trace-id"), Some("abababababababababababababababab"));
+    /// assert_eq!(entry.get("trace-span"), Some("ffffffffffffffff"));
+    /// assert_eq!(entry.get("trace-parent"), Some("0101010101010101"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn trace(mut self, context: W3cContext, span: [u8; 8]) -> Access {
         self.trace = Some((context, span));
@@ -628,7 +632,7 @@ impl Access {
         if let (Some((context, span)), Caller::Authenticated { .. }) = (&self.trace, &self.caller) {
             if context.is_valid() && *span != [0; 8] {
                 entry = entry
-                    .with(TRACE_KEY, hex(&context.trace_id))
+                    .with(TRACE_ID_KEY, hex(&context.trace_id))
                     .with(TRACE_SPAN_KEY, hex(span))
                     .with(TRACE_PARENT_KEY, hex(&context.parent_id));
             }
