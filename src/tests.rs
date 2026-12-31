@@ -6516,6 +6516,26 @@ fn a_tool_call_and_a_door_line_in_a_session_type_nothing_falsely() {
 }
 
 #[test]
+fn an_eval_column_on_a_resolution_types_nothing_falsely() {
+    // Ledger #5116: the store's `eval` note, like its `wait` note, lands on the
+    // log:Resolution line of the read that reported it as well as in the door
+    // line's total. A domain of log:Access would make every such resolution a
+    // door request to a reasoner.
+    let (_segment, text) = written_segment("trace", |writer| {
+        let read = Entry::new(at(1_700_000_001_000), RESOLUTION_CLASS, "urn:cms:page:home")
+            .with(crate::WAIT_KEY, "3")
+            .with(crate::EVAL_KEY, "31");
+        writer.write(read).expect("a resolution at trace");
+    });
+    let triples = to_triples(&text, Vocabulary::builtin(), &Options::all()).expect("transrepts");
+    assert!(triples
+        .iter()
+        .any(|t| t.predicate.as_str() == log("evalMs")));
+    let traps = family_traps(&triples);
+    assert!(traps.is_empty(), "{traps:#?}");
+}
+
+#[test]
 fn an_undeclared_key_named_like_a_declared_property_is_not_read_as_it() {
     // ★ The claim of ledger #1114, reproduced: the undeclared-key fallback was
     // `log:{key}`, so a column no property claims but whose NAME is the local name
