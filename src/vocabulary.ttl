@@ -634,6 +634,20 @@ log:ProcessStop a rdfs:Class ;
     log:subjectPredicate prov:wasAssociatedWith ;
     rdfs:label "ProcessStop" .
 
+log:Heartbeat a rdfs:Class ;
+    rdfs:subClassOf log:Entry ;
+    log:minLevel log:always ;
+    log:subjectPredicate prov:wasAssociatedWith ;
+    rdfs:label "Heartbeat" ;
+    rdfs:comment "One pulse of a host's opt-in heartbeat schedule (ikigai_log::Heartbeat, off unless log.toml says heartbeat = true): tick i of a run is due 30 seconds after the schedule started plus 30 seconds per tick, and is written only inside its 5 seconds of grace. A missed tick is skipped, never backfilled, so a gap says no heartbeat was recorded for an expected tick; it cannot say whether the host, the writer or the clock failed. Always-land, the same threshold as log:ProcessStart, so a quiet level cannot open a gap a verifier would read as an outage. Its subject column is the effective instance." .
+
+log:tick a rdf:Property ;
+    log:keyName "tick" ;
+    rdfs:domain log:Heartbeat ;
+    rdfs:range xsd:integer ;
+    rdfs:label "tick" ;
+    rdfs:comment "Which tick of this run's schedule a log:Heartbeat fills, counting from 0 at the first due time. The run is bounded by log:ProcessStart, because a restart starts a new schedule." .
+
 log:ConfigChange a rdfs:Class ;
     rdfs:subClassOf log:Entry ;
     log:minLevel log:always ;
@@ -898,6 +912,12 @@ log:instance a rdf:Property ;
     rdfs:domain log:Config ;
     rdfs:range log:Instance ;
     rdfs:label "instance" .
+
+log:heartbeat a rdf:Property ;
+    rdfs:domain log:Config ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "heartbeat" ;
+    rdfs:comment "Whether the host runs the opt-in log:Heartbeat schedule: one pulse every 30 seconds with 5 seconds of grace. False unless a layer says `heartbeat = true`, because even a heartbeat reveals operating hours." .
 
 log:configLayer a rdf:Property ;
     log:keyName "file" ;

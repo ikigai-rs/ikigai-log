@@ -97,6 +97,8 @@ pub const ERROR_CLASS: &str = "https://ikigai-rs.dev/ns/log#Error";
 pub const PROCESS_START_CLASS: &str = "https://ikigai-rs.dev/ns/log#ProcessStart";
 /// `log:ProcessStop` — always-land, written only by an ORDERLY close.
 pub const PROCESS_STOP_CLASS: &str = "https://ikigai-rs.dev/ns/log#ProcessStop";
+/// `log:Heartbeat` — always-land, one pulse of the opt-in host heartbeat.
+pub const HEARTBEAT_CLASS: &str = "https://ikigai-rs.dev/ns/log#Heartbeat";
 /// `log:ConfigChange` — always-land.
 pub const CONFIG_CHANGE_CLASS: &str = "https://ikigai-rs.dev/ns/log#ConfigChange";
 /// `log:LevelChange` — always-land.

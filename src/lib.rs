@@ -166,6 +166,7 @@ pub mod config;
 pub mod endpoints;
 pub mod graph;
 mod graph_stream;
+mod heartbeat;
 mod line;
 #[cfg(not(target_family = "wasm"))]
 pub mod load;
@@ -202,6 +203,11 @@ pub use endpoints::{
 pub use graph::{
     to_triples, to_turtle, GraphError, Options, LOG_MEDIA_TYPE, SIG_NS, TURTLE_MEDIA_TYPE,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use heartbeat::HeartbeatThread;
+pub use heartbeat::{
+    Beat, Heartbeat, Pulse, HEARTBEAT_GRACE_MILLIS, HEARTBEAT_PERIOD_MILLIS, TICK_KEY,
+};
 pub use line::{
     is_iri, parse_fields, Entry, Header, Line, ParseError, Prev, RenderError, Seal, Timestamp,
     FORMAT_VERSION,
@@ -230,10 +236,10 @@ pub use vocabulary::{
     ClassDef, KeyDef, VocabError, Vocabulary, ACCESS_CLASS, CACHE_HIT_CLASS,
     CAPABILITY_DENIED_CLASS, CHAIN_BROKEN_CLASS, CONFIG_CHANGE_CLASS, DEFAULT_MIN_LEVEL,
     DEPTH_EXCEEDED_CLASS, DROPPED_CLASS, ENDPOINT_DENIED_CLASS, ENTRY_CLASS, ERROR_CLASS,
-    FAILED_KEY, LEVEL_CHANGE_CLASS, LEVEL_CHANGE_REJECTED_CLASS, LOG_KEY_NS, LOG_NS, MESSAGE_CLASS,
-    NOT_RESOLVED_CLASS, ON_BEHALF_OF_PROPERTY, PRINCIPAL_KEY, PROCESS_START_CLASS,
-    PROCESS_STOP_CLASS, PROV_NS, RESOLUTION_CLASS, ROTATION_CLASS, SESSION_KEY, SESSION_PROPERTY,
-    SWAP_CLASS, TOOL_CALL_CLASS, VOCABULARY_TTL, WARNING_CLASS,
+    FAILED_KEY, HEARTBEAT_CLASS, LEVEL_CHANGE_CLASS, LEVEL_CHANGE_REJECTED_CLASS, LOG_KEY_NS,
+    LOG_NS, MESSAGE_CLASS, NOT_RESOLVED_CLASS, ON_BEHALF_OF_PROPERTY, PRINCIPAL_KEY,
+    PROCESS_START_CLASS, PROCESS_STOP_CLASS, PROV_NS, RESOLUTION_CLASS, ROTATION_CLASS,
+    SESSION_KEY, SESSION_PROPERTY, SWAP_CLASS, TOOL_CALL_CLASS, VOCABULARY_TTL, WARNING_CLASS,
 };
 pub use writer::{Closed, ClosureSink, LineSink, WriteError, Writer, WriterOptions};
 #[cfg(not(target_family = "wasm"))]

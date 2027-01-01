@@ -3,6 +3,19 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased
+
+### Added
+
+- An opt-in host heartbeat (ledger #5051; item 1 of `docs/design/time-series-sources.md`):
+  `heartbeat = true` in `log.toml` turns on one `log:Heartbeat tick=<i>` every 30 seconds with
+  5 seconds of grace, off by default. `Heartbeat` is the schedule, driven by a monotonic clock
+  the host passes in; missed ticks are skipped, never backfilled; the pulse is always-land,
+  continues across rotation, and stops at shutdown. `HeartbeatThread` runs it natively.
+  Vocabulary: `log:Heartbeat`, `log:tick`, `log:heartbeat`. New: `LogConfig::heartbeat`,
+  `Patch::heartbeat`, `Beat`, `Pulse`, `HEARTBEAT_CLASS`, `HEARTBEAT_PERIOD_MILLIS`,
+  `HEARTBEAT_GRACE_MILLIS`, `TICK_KEY`. The published `/ns/log` needs a deploy at release.
+
 ## 0.16.1
 
 ### Added
