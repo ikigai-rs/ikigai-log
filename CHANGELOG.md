@@ -3,6 +3,23 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased
+
+### Added
+
+- Door tracing, step 3 (ledger #5117): an optional `otlp` feature, native only, that exports door
+  lines as OpenTelemetry server spans over OTLP `http/protobuf`. New module `ikigai_log::otlp`:
+  `span_for` renders a `log:Access` entry with `trace-id=`, `trace-span=` and `trace-parent=`
+  (and never core's `span=`/`parent=`); `DoorSpans::start(TraceConfig)` is `None` with no endpoint;
+  `DoorSpans::record` never blocks; `DoorSpans::counts` counts spans handed over, sent and failed.
+  Uses `opentelemetry_sdk`, `opentelemetry-otlp` and `opentelemetry-semantic-conventions` 0.33.1
+  (semantic conventions 1.42.0). No `OTEL_*` variable is read. The caller's principal is sent as
+  `enduser.id` only when the host sets `TraceConfig::principal`. README lists every column that
+  leaves the host.
+- A host that does not turn the feature on gets no new dependency. The crate's `rust-version`
+  stays 1.89; the feature's crates need 1.88 at most.
+- **Upgrade:** additive. Nothing persisted changes, and `log.toml` has no new keys.
+
 ## 0.16.1
 
 ### Added

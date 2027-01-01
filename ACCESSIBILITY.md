@@ -80,6 +80,11 @@ This is a library a host uses to write and read its log. People read its files w
   level …`); `urn:log:segments` lists
   segment IRIs, one per line; `urn:log:config` answers the effective configuration as TOML; a
   segment or the transreptor answers Turtle.
+- **Span export refusals** (`src/otlp.rs`, the `otlp` feature): `TraceError`'s `Display`, one
+  sentence that names what was refused and what is accepted, for example
+  `https://collector.example/v1/traces cannot be a collector endpoint: it must be an http:// URL`.
+  The endpoint is quoted escaped, as every error repeats its input. A span itself goes to a
+  collector, not to a person, and carries only the line's own columns.
 - **Errors**: the `Display` of `ParseError` (`bad timestamp: …`, `unbound prefix in CURIE: …`),
   `RenderError`, `WriteError`, `ConfigError`, `VocabError`, `AccessError` and
   `ToolCallError`, and the endpoints' refusals.
@@ -141,6 +146,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
 | Retention errors and continued logging | Pass | `cargo test --all-targets` on 2027-01-01 with Cargo and rustc 1.100.1 on macOS. The three `failure_names_the_segment_and_progress` tests pin the failure sentences. The `folded_instance` and `unreadable_record_stops_retention_but_writing_continues` tests check the names, next action or read failure and continued writing. |
 | Bounded parse errors | Pass | The same run includes `tests/error_text.rs` (`parse_errors_cut_long_quotes_without_splitting_an_escape`) and `tests/retention.rs` (`damaged_header_error_is_short`). They check the cut marker, complete escapes and the length of the verify finding for 4,096 zero bytes. |
+| Span export refusals in words, escaped, on one line | Pass | `tests/otlp.rs`: `a_configuration_this_release_cannot_build_is_refused_in_words` and `a_refused_endpoint_is_quoted_escaped_on_one_line`, run by `cargo test --features otlp` on 2027-01-01 with Cargo and rustc 1.100.1 on Linux, against the ledger #5117 branch. CI runs it only once its `features:` input names `otlp`. Checks the sentence and that a newline and U+202E in the endpoint are escaped; not comprehension, no assistive technology. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
@@ -201,3 +207,4 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-12-11 | The verify report says `UNCHECKED`/`unchecked` for what could not be read, apart from `BROKEN`; its test row is listed. |
 | 2026-12-11 | A link reads `unchecked` only when an unreadable file could fill its gap; a deletion beside any other unreadable path still reads `BROKEN`. |
 | 2027-01-01 | Describe retention failures, continued logging and the cut marker in parse errors. |
+| 2027-01-01 | The `otlp` feature's `TraceError` sentences and their test row are listed. |
