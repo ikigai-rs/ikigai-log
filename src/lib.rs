@@ -175,6 +175,7 @@ mod segment_body;
 pub mod segments;
 mod tool_call;
 pub mod tracer;
+pub mod tss;
 mod vocabulary;
 mod writer;
 

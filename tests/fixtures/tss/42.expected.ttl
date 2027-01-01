@@ -1,0 +1,26 @@
+@prefix tss: <https://w3id.org/tss#> .
+
+<urn:log:series:publisher:demo:id:42> tss:hasPoint <urn:log:point:publisher:demo:source:42:field:dur:time:2026-12-16T00%3A00%3A30.120Z> .
+<urn:log:series:publisher:demo:id:42> tss:hasPoint <urn:log:point:publisher:demo:source:42:field:wait:time:2026-12-16T00%3A00%3A30.120Z> .
+<urn:log:series:publisher:demo:id:42> tss:hasPoint <urn:log:point:publisher:demo:source:42:field:dur:time:2026-12-16T00%3A00%3A31.500Z> .
+<urn:log:series:publisher:demo:id:42> tss:hasPoint <urn:log:point:publisher:demo:source:42:field:wait:time:2026-12-16T00%3A00%3A32.000Z> .
+
+<urn:log:point:publisher:demo:source:42:field:dur:time:2026-12-16T00%3A00%3A30.120Z>
+    tss:field <urn:log:field:publisher:demo:source:42:name:dur> ;
+    tss:time "2026-12-16T00:00:30.120Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
+    tss:value "12"^^<http://www.w3.org/2001/XMLSchema#integer> .
+
+<urn:log:point:publisher:demo:source:42:field:wait:time:2026-12-16T00%3A00%3A30.120Z>
+    tss:field <urn:log:field:publisher:demo:source:42:name:wait> ;
+    tss:time "2026-12-16T00:00:30.120Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
+    tss:value "0"^^<http://www.w3.org/2001/XMLSchema#integer> .
+
+<urn:log:point:publisher:demo:source:42:field:dur:time:2026-12-16T00%3A00%3A31.500Z>
+    tss:field <urn:log:field:publisher:demo:source:42:name:dur> ;
+    tss:time "2026-12-16T05:30:31.5+05:30"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
+    tss:value "7"^^<http://www.w3.org/2001/XMLSchema#integer> .
+
+<urn:log:point:publisher:demo:source:42:field:wait:time:2026-12-16T00%3A00%3A32.000Z>
+    tss:field <urn:log:field:publisher:demo:source:42:name:wait> ;
+    tss:time "2026-12-16T00:00:32Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
+    tss:value "3"^^<http://www.w3.org/2001/XMLSchema#integer> .

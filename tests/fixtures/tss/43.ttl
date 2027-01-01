@@ -1,0 +1,14 @@
+@prefix tss: <https://w3id.org/tss#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:log:series:publisher:demo:id:43> tss:hasPoint
+    <urn:log:point:publisher:demo:source:43:field:dur:time:2026-12-16T00%3A00%3A30.120Z> ,
+    <urn:log:point:publisher:demo:source:43:field:wait:time:2026-12-16T00%3A00%3A30.120Z> .
+<urn:log:point:publisher:demo:source:43:field:dur:time:2026-12-16T00%3A00%3A30.120Z>
+    tss:field <urn:log:field:publisher:demo:source:43:name:dur> ;
+    tss:time "2026-12-15T19:00:30.120-05:00"^^xsd:dateTime ;
+    tss:value "9"^^xsd:integer .
+<urn:log:point:publisher:demo:source:43:field:wait:time:2026-12-16T00%3A00%3A30.120Z>
+    tss:field <urn:log:field:publisher:demo:source:43:name:wait> ;
+    tss:time "2026-12-15T19:00:30.120-05:00"^^xsd:dateTime ;
+    tss:value "1"^^xsd:integer .

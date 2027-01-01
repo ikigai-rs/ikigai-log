@@ -3,6 +3,17 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
+## Unreleased
+
+### Added
+
+- Time series snapshots (ledger #5050): `tss::transrept`, behind the new `tss` feature (off by
+  default; adds `csv`, `serde_json` and the input bounds of `ikigai-rdf`), reads one immutable snapshot of a source into named readings and one Turtle graph of
+  `tss:hasPoint` links and points, with no blank node, in a fixed order. The snapshot is named
+  `urn:log:snapshot:sha256:{digest}`; the bytes the digest covers, the limits and the refusals
+  are in `docs/tss-snapshot.md`. The RDF Time Series Sources draft is pinned by commit and
+  digest in `tss::pin`; nothing is copied from it. Additive.
+
 ## 0.16.1
 
 ### Added
