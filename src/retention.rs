@@ -294,8 +294,8 @@ pub(crate) fn validate_patch(patch: &RetentionPatch) -> Result<(), ConfigError> 
 }
 
 /// An `archive` with a `..` component is refused: a directory that does not
-/// exist yet cannot be resolved, and `..` is not folded without it, so it
-/// could name the log directory and pass the comparison.
+/// exist yet cannot be resolved, so its `..` components remain in the path.
+/// It could name the log directory and pass the comparison.
 fn check_no_parent(text: &str, archive: &std::path::Path) -> Result<(), ConfigError> {
     if archive
         .components()
@@ -353,7 +353,7 @@ pub(crate) fn patch_toml(patch: &RetentionPatch) -> String {
 #[cfg(not(target_family = "wasm"))]
 pub use native::{check_config, record_path, RetiredSegment};
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use native::{run, verify_notes, RetentionEndpoint};
+pub(crate) use native::{colliding_instance, run, verify_notes, RetentionEndpoint};
 
 #[cfg(not(target_family = "wasm"))]
 mod native {
@@ -397,6 +397,8 @@ mod native {
             pub(crate) static LISTINGS: Cell<u64> = const { Cell::new(0) };
             pub(crate) static HEADERS: Cell<u64> = const { Cell::new(0) };
             pub(crate) static CONTENTS: Cell<u64> = const { Cell::new(0) };
+            pub(crate) static RECORD_READS: Cell<u64> = const { Cell::new(0) };
+            pub(crate) static RECORD_LINES: Cell<u64> = const { Cell::new(0) };
         }
         pub(crate) fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
             counter.with(|c| c.set(c.get() + 1));
@@ -471,6 +473,57 @@ mod native {
     pub fn record_path(directory: &Path, instance: &str) -> PathBuf {
         let name = crate::writer::instance_name_of(instance);
         directory.join(format!("{}.{RECORD_EXTENSION}", slug(name)))
+    }
+
+    /// Find an existing chain or record that would share this instance's record path.
+    pub(crate) fn colliding_instance(
+        directory: &Path,
+        instance: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        let name = crate::writer::instance_name_of(instance);
+        let folded = slug(name);
+        let entries = std::fs::read_dir(directory).map_err(|e| e.to_string())?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let Some(file) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(stamp) = file.strip_prefix(&format!("{folded}-")) else {
+                continue;
+            };
+            // Only a file with this exact slug and a timestamp can collide;
+            // another slug that merely starts with ours is a different name.
+            if !file.ends_with(".log")
+                || stamp.len() < 5
+                || !stamp.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                || stamp.as_bytes()[4] != b'-'
+            {
+                continue;
+            }
+            let header = crate::segments::read_header(&path).map_err(|e| format!(
+                "cannot check whether segment {} shares the retention record file name: {e}; make it readable before opening this instance", shown_path(&path)))?;
+            let other = crate::writer::instance_name_of(&header.instance);
+            if other != name && slug(other) == folded {
+                return Ok(Some(other.to_string()));
+            }
+        }
+        let record = read_record(directory, instance);
+        if let Some(why) = record.unread {
+            return Err(why);
+        }
+        for retired in record.segments {
+            let Some((other, _stamp)) = retired
+                .segment
+                .strip_prefix("urn:log:")
+                .and_then(|s| s.rsplit_once(':'))
+            else {
+                continue;
+            };
+            if other != name && slug(other) == folded {
+                return Ok(Some(other.to_string()));
+            }
+        }
+        Ok(None)
     }
 
     /// The longest line read whole. A longer line is cut: only its first
@@ -597,6 +650,7 @@ mod native {
     /// counted and skipped, never taken as the end of the record.
     pub(crate) fn read_record(directory: &Path, instance: &str) -> Record {
         let mut record = Record::default();
+        count!(RECORD_READS);
         // ambient: fs: reads the log's own record file of retired segments
         #[allow(clippy::disallowed_methods)]
         let path = record_path(directory, instance);
@@ -622,6 +676,7 @@ mod native {
                     break;
                 }
             };
+            count!(RECORD_LINES);
             let parsed = match (cut, std::str::from_utf8(&buffer)) {
                 (false, Ok(line)) if line.trim().is_empty() => continue,
                 (false, Ok(line)) => Entry::parse(line, &prefixes)
@@ -1155,7 +1210,13 @@ mod native {
                 if !movable(&listed[i]) || head_of(i, &listed).as_deref() != Some(&tomb.seal) {
                     continue;
                 }
-                append_record(&record, &tomb.to_entry())?;
+                append_record(&record, &tomb.to_entry()).map_err(|e| {
+                    halted(
+                        &tomb.segment,
+                        &format!("the record could not be written: {e}"),
+                        moved.len(),
+                    )
+                })?;
                 recorded.segments.push(tomb);
             }
             // Step 2 done, step 3 not: the record names a segment still here,
@@ -1259,9 +1320,12 @@ mod native {
                     "the tombstone was not written at this level".to_string(),
                 ));
             }
-            writer.seal(now).map_err(|e| e.to_string())?;
+            writer
+                .seal(now)
+                .map_err(|e| halt(format!("the tombstone could not be sealed: {e}")))?;
             // 2. the record line, synced.
-            append_record(&record, &entry)?;
+            append_record(&record, &entry)
+                .map_err(|e| halt(format!("the record could not be written: {e}")))?;
             // 3. the move.
             move_file(&listed_one.path, &target)
                 .map_err(|e| stuck(&name, &retired.moved_to, &e, moved.len()))?;
@@ -1718,6 +1782,376 @@ mod native {
             // Each listing reads the header of each file present: at most the
             // kept segments, the one being retired and the open one.
             assert!(headers <= 20 * 4, "{headers}");
+        }
+
+        #[test]
+        fn verify_reads_and_parses_the_record_once_for_many_segments() {
+            use ikigai_core::{Capability, Iri, Kernel, Request, Verb};
+            use std::sync::Arc;
+            for n in [1, 10, 100] {
+                let dir = Scratch::new(&format!("verify-work-{n}"));
+                let config = LogConfig::default()
+                    .with_instance("bug:work")
+                    .with_destination(Destination::File)
+                    .with_directory(&dir.0);
+                let handle = Arc::new(LogHandle::new(None, None, config));
+                handle
+                    .open(Vocabulary::shared_builtin(), Timestamp::from_millis(T0))
+                    .unwrap();
+                for i in 1..n {
+                    handle
+                        .rotate(Timestamp::from_millis(T0 + i * 10_000))
+                        .unwrap();
+                }
+                handle
+                    .close(Timestamp::from_millis(T0 + n * 10_000))
+                    .unwrap();
+                let mut text = String::new();
+                for i in 0..n {
+                    let entry = super::RetiredSegment {
+                        segment: format!("urn:old:{i}"),
+                        seal: format!("sha256:{i:064x}"),
+                        entries: 1,
+                        first: Timestamp::from_millis(T0),
+                        last: Timestamp::from_millis(T0),
+                        retired_at: Timestamp::from_millis(T0),
+                        bound: "count".into(),
+                        moved_to: "/archive/old".into(),
+                    }
+                    .to_entry();
+                    text.push_str(&entry.render(&super::record_prefixes()).unwrap());
+                    text.push('\n');
+                }
+                std::fs::write(
+                    super::record_path(&dir.0, "urn:ikigai:instance:bug:work"),
+                    text,
+                )
+                .unwrap();
+                let kernel = Kernel::new(Arc::new(crate::endpoints::space(handle)));
+                let request = Request::new(Verb::Source, Iri::parse(crate::VERIFY_IRI).unwrap());
+                let reads = work::read(&work::RECORD_READS);
+                let lines = work::read(&work::RECORD_LINES);
+                let response =
+                    futures::executor::block_on(kernel.issue(request, &Capability::root()))
+                        .unwrap();
+                assert!(std::str::from_utf8(&response.bytes)
+                    .unwrap()
+                    .contains("0 broken"));
+                assert_eq!(work::read(&work::RECORD_READS) - reads, 1);
+                assert_eq!(work::read(&work::RECORD_LINES) - lines, n);
+            }
+        }
+
+        fn recovery_keeps_protected_segment(open: bool) {
+            use crate::writer::Writer;
+            let dir = Scratch::new(if open { "guard-open" } else { "guard-prev" });
+            let archive = Scratch::new(if open {
+                "guard-open-archive"
+            } else {
+                "guard-prev-archive"
+            });
+            let config = LogConfig::default()
+                .with_instance("bug:guard")
+                .with_destination(Destination::File)
+                .with_directory(&dir.0);
+            let vocab = Vocabulary::shared_builtin();
+            let mut first = Writer::open(&config, vocab.clone(), Timestamp::from_millis(T0))
+                .unwrap()
+                .unwrap();
+            first
+                .write(Entry::new(
+                    Timestamp::from_millis(T0 + 1),
+                    MESSAGE_CLASS,
+                    "urn:x",
+                ))
+                .unwrap();
+            first.close(Timestamp::from_millis(T0 + 2)).unwrap();
+            let mut writer =
+                Writer::open(&config, vocab.clone(), Timestamp::from_millis(T0 + 10_000))
+                    .unwrap()
+                    .unwrap();
+            let open_path = writer.path().unwrap().to_path_buf();
+            let prev = writer.predecessor().unwrap();
+            let prev_path = prev.path.clone().unwrap();
+            let (name, path) = if open {
+                (writer.segment().to_string(), open_path.clone())
+            } else {
+                (prev.name.clone(), prev_path.clone())
+            };
+            let header = crate::segments::read_header(&path).unwrap();
+            let seal = crate::segments::stated_head_of_file(&path, &header).unwrap();
+            let entry = super::RetiredSegment {
+                segment: name,
+                seal,
+                entries: 1,
+                first: Timestamp::from_millis(T0),
+                last: Timestamp::from_millis(T0 + 1),
+                retired_at: Timestamp::from_millis(T0 + 20_000),
+                bound: "count".into(),
+                moved_to: archive
+                    .0
+                    .join(path.file_name().unwrap())
+                    .display()
+                    .to_string(),
+            }
+            .to_entry();
+            super::append_record(&super::record_path(&dir.0, writer.instance()), &entry).unwrap();
+            let policy = RetentionPolicy {
+                archive: Some(archive.0.clone()),
+                ..RetentionPolicy::default()
+            };
+            super::run(
+                &mut writer,
+                &policy,
+                Timestamp::from_millis(T0 + 20_000),
+                true,
+            )
+            .unwrap();
+            assert!(open_path.exists());
+            assert!(prev_path.exists());
+            writer.close(Timestamp::from_millis(T0 + 30_000)).unwrap();
+            let mut paths: Vec<_> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "log"))
+                .collect();
+            paths.sort();
+            let segments: Vec<_> = paths
+                .iter()
+                .map(|p| (p.display().to_string(), std::fs::read_to_string(p).unwrap()))
+                .collect();
+            let report = crate::chain::verify_chain(&segments, &vocab);
+            assert_eq!(report.broken(), 0, "{}", report.render());
+        }
+
+        #[test]
+        fn recovery_does_not_move_a_recorded_open_segment() {
+            recovery_keeps_protected_segment(true);
+        }
+
+        #[test]
+        fn recovery_does_not_move_a_recorded_predecessor() {
+            recovery_keeps_protected_segment(false);
+        }
+
+        fn writer_with_retirable_segment(dir: &Path) -> crate::writer::Writer {
+            let config = LogConfig::default()
+                .with_instance("bug:errors")
+                .with_destination(Destination::File)
+                .with_directory(dir);
+            let vocab = Vocabulary::shared_builtin();
+            for i in 0..2 {
+                let mut writer = crate::writer::Writer::open(
+                    &config,
+                    vocab.clone(),
+                    Timestamp::from_millis(T0 + i * 10_000),
+                )
+                .unwrap()
+                .unwrap();
+                writer
+                    .write(Entry::new(
+                        Timestamp::from_millis(T0 + i * 10_000 + 1),
+                        MESSAGE_CLASS,
+                        "urn:x",
+                    ))
+                    .unwrap();
+                writer
+                    .close(Timestamp::from_millis(T0 + i * 10_000 + 2))
+                    .unwrap();
+            }
+            crate::writer::Writer::open(&config, vocab, Timestamp::from_millis(T0 + 20_000))
+                .unwrap()
+                .unwrap()
+        }
+
+        fn failure_policy(archive: &Path) -> RetentionPolicy {
+            RetentionPolicy {
+                max_segments: Some(1),
+                archive: Some(archive.to_path_buf()),
+                ..RetentionPolicy::default()
+            }
+        }
+
+        fn make_record_unwritable(path: &Path) -> String {
+            std::fs::write(path, "").unwrap();
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path, permissions).unwrap();
+            if std::fs::OpenOptions::new().append(true).open(path).is_ok() {
+                std::fs::remove_file(path).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .unwrap_err()
+                .to_string()
+        }
+
+        #[test]
+        fn normal_record_failure_names_the_segment_and_progress() {
+            let dir = Scratch::new("normal-record-error");
+            let archive = Scratch::new("normal-record-error-archive");
+            let mut writer = writer_with_retirable_segment(&dir.0);
+            let name = super::list(&dir.0, writer.instance())[0]
+                .header
+                .name
+                .clone();
+            let path = super::record_path(&dir.0, writer.instance());
+            let reason = make_record_unwritable(&path);
+            let error = super::run(
+                &mut writer,
+                &failure_policy(&archive.0),
+                Timestamp::from_millis(T0 + 30_000),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error, format!("segment {name} was not retired: the record could not be written: {}: {reason}; this run retired nothing before it, and no newer segment is retired until it is, because retiring past it would leave a hole in the chain", path.display()));
+        }
+
+        #[test]
+        fn recovery_record_failure_names_the_segment_and_progress() {
+            let dir = Scratch::new("recovery-record-error");
+            let archive = Scratch::new("recovery-record-error-archive");
+            let mut writer = writer_with_retirable_segment(&dir.0);
+            let listed = super::list(&dir.0, writer.instance());
+            let first = &listed[0];
+            let entry = super::RetiredSegment {
+                segment: first.header.name.clone(),
+                seal: crate::segments::stated_head_of_file(&first.path, &first.header).unwrap(),
+                entries: 1,
+                first: Timestamp::from_millis(T0),
+                last: Timestamp::from_millis(T0 + 1),
+                retired_at: Timestamp::from_millis(T0 + 30_000),
+                bound: "count".into(),
+                moved_to: archive
+                    .0
+                    .join(first.path.file_name().unwrap())
+                    .display()
+                    .to_string(),
+            }
+            .to_entry();
+            writer.write(entry).unwrap();
+            writer.seal(Timestamp::from_millis(T0 + 30_000)).unwrap();
+            let name = first.header.name.clone();
+            let path = super::record_path(&dir.0, writer.instance());
+            let reason = make_record_unwritable(&path);
+            let error = super::run(
+                &mut writer,
+                &failure_policy(&archive.0),
+                Timestamp::from_millis(T0 + 30_000),
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(error, format!("segment {name} was not retired: the record could not be written: {}: {reason}; this run retired nothing before it, and no newer segment is retired until it is, because retiring past it would leave a hole in the chain", path.display()));
+        }
+
+        struct RefuseSeal;
+        impl crate::writer::LineSink for RefuseSeal {
+            fn write_line(&mut self, line: &str) -> std::io::Result<()> {
+                if line.starts_with("#seal") {
+                    Err(std::io::Error::other("seal refused"))
+                } else {
+                    Ok(())
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn seal_failure_names_the_segment_and_progress() {
+            let dir = Scratch::new("seal-error");
+            let archive = Scratch::new("seal-error-archive");
+            let mut writer = writer_with_retirable_segment(&dir.0);
+            let name = super::list(&dir.0, writer.instance())[0]
+                .header
+                .name
+                .clone();
+            let path = writer.path().unwrap().to_path_buf();
+            writer.replace_sink_for_test(Box::new(RefuseSeal));
+            let error = super::run(
+                &mut writer,
+                &failure_policy(&archive.0),
+                Timestamp::from_millis(T0 + 30_000),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error, format!("segment {name} was not retired: the tombstone could not be sealed: {}: seal refused; this run retired nothing before it, and no newer segment is retired until it is, because retiring past it would leave a hole in the chain", path.display()));
+        }
+
+        #[test]
+        fn backward_probe_finds_a_seal_split_across_blocks() {
+            use std::io::Write;
+            let dir = Scratch::new("split-seal");
+            let writer = writer_with_retirable_segment(&dir.0);
+            let path = super::list(&dir.0, writer.instance())[0].path.clone();
+            let original = std::fs::read_to_string(&path).unwrap();
+            let expected = crate::chain::head_of(&original).unwrap();
+            let seal_start = original.rfind("#seal ").unwrap();
+            let desired_len = seal_start + 3 + 256 * 1024;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            let mut tail = vec![b'x'; desired_len - original.len()];
+            tail[0] = b'#';
+            file.write_all(&tail).unwrap();
+            let header = crate::segments::read_header(&path).unwrap();
+            assert_eq!(
+                crate::segments::stated_head_of_file(&path, &header),
+                Some(expected)
+            );
+        }
+
+        #[test]
+        fn backward_probe_without_any_seal_returns_the_header_head() {
+            use std::io::Write;
+            let dir = Scratch::new("no-seal-long-tail");
+            let config = LogConfig::default()
+                .with_instance("bug:unsealed")
+                .with_destination(Destination::File)
+                .with_directory(&dir.0);
+            let writer = crate::writer::Writer::open(
+                &config,
+                Vocabulary::shared_builtin(),
+                Timestamp::from_millis(T0),
+            )
+            .unwrap()
+            .unwrap();
+            let path = writer.path().unwrap();
+            let header = crate::segments::read_header(path).unwrap();
+            let expected = crate::chain::Chain::open(&header).head().to_string();
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.write_all(b"# ").unwrap();
+            for _ in 0..257 {
+                file.write_all(&[b'x'; 64 * 1024]).unwrap();
+            }
+            assert_eq!(
+                crate::segments::stated_head_of_file(path, &header),
+                Some(expected)
+            );
+        }
+
+        #[test]
+        fn backward_probe_refuses_an_oversized_seal_instead_of_returning_an_older_one() {
+            use std::io::Write;
+            let dir = Scratch::new("oversized-seal");
+            let writer = writer_with_retirable_segment(&dir.0);
+            let path = super::list(&dir.0, writer.instance())[0].path.clone();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(b"#seal ").unwrap();
+            for _ in 0..257 {
+                file.write_all(&[b'x'; 64 * 1024]).unwrap();
+            }
+            file.write_all(b"\n").unwrap();
+            let header = crate::segments::read_header(&path).unwrap();
+            assert_eq!(crate::segments::stated_head_of_file(&path, &header), None);
         }
 
         #[test]
