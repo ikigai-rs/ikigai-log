@@ -911,36 +911,82 @@ pub(crate) fn stated_head_of_file(path: &Path, header: &Header) -> Option<String
     // ambient: fs: reads the end of one of the log's own segment files for its last seal
     #[allow(clippy::disallowed_methods)]
     let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    let start = length.saturating_sub(TAIL_PROBE_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(TAIL_PROBE_BYTES + 1)
-        .read_to_end(&mut tail)
-        .ok()?;
-    if tail.len() as u64 > TAIL_PROBE_BYTES {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&tail);
-    // The first line of a probe that started mid-file may be a fragment; a
-    // fragment that happens to start `#seal` is still parsed in full, so it is
-    // skipped unless the probe began at the start of the file.
-    let mut lines: Vec<&str> = text.lines().collect();
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
-    }
-    for line in lines.iter().rev() {
-        if let Ok(Line::Seal(seal)) = Line::parse(line, &header.prefixes) {
-            return Some(seal.hash);
+    let mut end = file.metadata().ok()?.len();
+    // Keep at most the old whole-file budget for one line, but scan any
+    // number of probe-sized blocks. Fragments are joined only at a newline.
+    const MAX_SEAL_LINE: usize = 16 * 1024 * 1024;
+    let mut fragments: Vec<Vec<u8>> = Vec::new();
+    let mut fragment_len = 0usize;
+    let mut oversized = false;
+    loop {
+        let start = end.saturating_sub(TAIL_PROBE_BYTES);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut chunk = vec![0; (end - start) as usize];
+        file.read_exact(&mut chunk).ok()?;
+        let mut right = chunk.len();
+        while let Some(left) = chunk[..right].iter().rposition(|&b| b == b'\n') {
+            let part = &chunk[left + 1..right];
+            if oversized || part.len() + fragment_len > MAX_SEAL_LINE {
+                // Do not mistake an unparseable, oversized seal for an older one.
+                file.seek(SeekFrom::Start(start + left as u64 + 1)).ok()?;
+                let mut prefix = [0; 6];
+                file.read_exact(&mut prefix).ok()?;
+                if &prefix == b"#seal " {
+                    return None;
+                }
+            } else {
+                let mut line = Vec::with_capacity(part.len() + fragment_len);
+                line.extend_from_slice(part);
+                for fragment in fragments.iter().rev() {
+                    line.extend_from_slice(fragment);
+                }
+                if let Ok(text) = std::str::from_utf8(&line) {
+                    if let Ok(Line::Seal(seal)) =
+                        Line::parse(text.trim_end_matches('\r'), &header.prefixes)
+                    {
+                        return Some(seal.hash);
+                    }
+                }
+            }
+            fragments.clear();
+            fragment_len = 0;
+            oversized = false;
+            right = left;
         }
+        let part = &chunk[..right];
+        if !oversized && part.len() + fragment_len <= MAX_SEAL_LINE {
+            fragment_len += part.len();
+            fragments.push(part.to_vec());
+        } else {
+            fragments.clear();
+            fragment_len = 0;
+            oversized = true;
+        }
+        if start == 0 {
+            if oversized {
+                file.seek(SeekFrom::Start(0)).ok()?;
+                let mut prefix = [0; 6];
+                file.read_exact(&mut prefix).ok()?;
+                if &prefix == b"#seal " {
+                    return None;
+                }
+            } else {
+                let mut line = Vec::with_capacity(fragment_len);
+                for fragment in fragments.iter().rev() {
+                    line.extend_from_slice(fragment);
+                }
+                if let Ok(text) = std::str::from_utf8(&line) {
+                    if let Ok(Line::Seal(seal)) =
+                        Line::parse(text.trim_end_matches('\r'), &header.prefixes)
+                    {
+                        return Some(seal.hash);
+                    }
+                }
+            }
+            return Some(crate::chain::Chain::open(header).head().to_string());
+        }
+        end = start;
     }
-    if start == 0 {
-        // The whole file was read and holds no seal: it committed nothing past
-        // its header, which is exactly what h0 says.
-        return Some(crate::chain::Chain::open(header).head().to_string());
-    }
-    // Preserve the bounded whole-file fallback used by retention and writer startup.
-    crate::chain::head_of(&read_segment(path).ok()?)
 }
 
 #[cfg(not(target_family = "wasm"))]

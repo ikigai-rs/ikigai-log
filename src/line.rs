@@ -78,19 +78,42 @@ pub enum ParseError {
     Version(String),
 }
 
+/// Limit the displayed excerpt, counting a whole escape against the budget
+/// before adding it. A damaged header can be one long line of zero bytes.
+fn parse_excerpt(text: &str) -> String {
+    let mut excerpt = String::new();
+    let mut remaining = 80;
+    for c in text.chars() {
+        let start = excerpt.len();
+        if !write_escape(&mut excerpt, c).expect("writing to a String cannot fail") {
+            excerpt.push(c);
+        }
+        let width = excerpt[start..].chars().count();
+        if width > remaining {
+            excerpt.truncate(start);
+            excerpt.push_str("… (cut)");
+            break;
+        }
+        remaining -= width;
+    }
+    excerpt
+}
+
 /// The offending text is shown escaped, as a line escapes it, so an error
 /// stays one printable line whatever the input held.
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParseError::Timestamp(s) => write!(f, "bad timestamp: {}", shown(s)),
+            ParseError::Timestamp(s) => write!(f, "bad timestamp: {}", parse_excerpt(s)),
             ParseError::MissingColumn(c) => write!(f, "missing {c} column"),
-            ParseError::Field(s) => write!(f, "bad key=value column: {}", shown(s)),
-            ParseError::UnboundPrefix(s) => write!(f, "unbound prefix in CURIE: {}", shown(s)),
-            ParseError::NotAnIri(s) => write!(f, "not an absolute IRI: {}", shown(s)),
-            ParseError::Header(s) => write!(f, "bad header: {}", shown(s)),
-            ParseError::Seal(s) => write!(f, "bad seal line: {}", shown(s)),
-            ParseError::Version(s) => write!(f, "bad version line: {}", shown(s)),
+            ParseError::Field(s) => write!(f, "bad key=value column: {}", parse_excerpt(s)),
+            ParseError::UnboundPrefix(s) => {
+                write!(f, "unbound prefix in CURIE: {}", parse_excerpt(s))
+            }
+            ParseError::NotAnIri(s) => write!(f, "not an absolute IRI: {}", parse_excerpt(s)),
+            ParseError::Header(s) => write!(f, "bad header: {}", parse_excerpt(s)),
+            ParseError::Seal(s) => write!(f, "bad seal line: {}", parse_excerpt(s)),
+            ParseError::Version(s) => write!(f, "bad version line: {}", parse_excerpt(s)),
         }
     }
 }

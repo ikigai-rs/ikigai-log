@@ -86,6 +86,28 @@ fn every_parse_and_render_error_shows_its_text_escaped() {
 }
 
 #[test]
+fn parse_errors_cut_long_quotes_without_splitting_an_escape() {
+    let full = "界".repeat(80);
+    assert_eq!(
+        ParseError::Header(full.clone()).to_string(),
+        format!("bad header: {full}")
+    );
+    assert_eq!(
+        ParseError::Version(format!("{full}x")).to_string(),
+        format!("bad version line: {full}… (cut)")
+    );
+    let prefix = "x".repeat(79);
+    assert_eq!(
+        ParseError::Timestamp(format!("{prefix}\0")).to_string(),
+        format!("bad timestamp: {prefix}… (cut)")
+    );
+    assert_eq!(
+        ParseError::Timestamp("\0".repeat(4096)).to_string(),
+        format!("bad timestamp: {}… (cut)", r"\u{0}".repeat(16))
+    );
+}
+
+#[test]
 fn printable_text_and_a_backslash_are_shown_as_they_are() {
     let text = r#"urn:x "quoted" \u{1b} é ü 日本"#;
     assert_eq!(

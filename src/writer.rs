@@ -821,6 +821,11 @@ impl Writer {
         &self.header
     }
 
+    #[cfg(test)]
+    pub(crate) fn replace_sink_for_test(&mut self, sink: Box<dyn LineSink>) {
+        self.sink = sink;
+    }
+
     /// This segment's IRI — the named graph its entries land in.
     pub fn segment(&self) -> &str {
         &self.header.name
