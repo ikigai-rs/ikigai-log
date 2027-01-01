@@ -28,15 +28,18 @@ were written for this repository. No build and no test fetches the draft.
 |---|---|---|
 | `Form::Csv` (`tss:CSVSource`) | The data file: a UTF-8 header line naming the columns, comma separated, RFC 4180 quoting | the `tss` feature |
 | `Form::Json` (`tss:EmbeddedJSONSource`) | The JSON text of `tss:points`: one array of flat objects, one per row, each value a JSON string | the `tss` feature |
-| `Form::Rdf` (`tss:EmbeddedRDFSource`) | Turtle holding the `tss:hasPoint` links and the points, every node named | nothing new (`oxrdfio`) |
+| `Form::Rdf` (`tss:EmbeddedRDFSource`) | Turtle holding the `tss:hasPoint` links and the points, every node named | the `tss` feature |
 
 An empty CSV cell, a missing JSON key, JSON `null` and the JSON string `""` are an empty value:
 that field has no point in that row. A row with a value for only one field gives one point.
 
-The `tss` feature is off by default and adds two crates: `csv`, BurntSushi's RFC 4180 reader
-(MIT OR Unlicense; 1.4.0, its latest release when this was written) and `serde_json`. A host
-that does not turn the feature on gets neither. Without it, a CSV or JSON snapshot is refused
-with a sentence naming the feature.
+A CSV header names every field of the source, and a JSON row names a key once.
+
+The `tss` feature is off by default and adds three crates: `csv`, BurntSushi's RFC 4180 reader
+(MIT OR Unlicense; 1.4.0, its latest release when this was written), `serde_json`, and
+`ikigai-rdf` without its default features, for the bounds it shares on RDF input. A host that
+does not turn the feature on gets none of them. Without it, every snapshot is refused with a
+sentence naming the feature.
 
 ## Names and times
 
@@ -107,6 +110,8 @@ urn:log:snapshot:sha256:639e02c538ea24c3d010aac3ade577911bc3ed776fc64ea42119b333
 | `MAX_ROWS` | 10,000 | Rows (distinct instants) |
 | `MAX_FIELDS` | 16 | Fields of a source, the time field included; also CSV header columns |
 | `MAX_JSON_DEPTH` | 2 | JSON nesting, checked by a scan before the parse |
+| `MAX_RDF_HELD_BYTES` | 67,108,864 | What embedded RDF holds once parsed, every name counted in full |
+| `ikigai_rdf::MAX_TURTLE_NESTING` | 64 | Statements nested in each other in embedded RDF, checked by a scan before the parse |
 
 ## Refusals
 
@@ -114,7 +119,8 @@ Each refusal is one sentence that names the row, the key or the limit, and says 
 a second row at one instant in one source, in any spelling; a missing or malformed time; a value
 outside its field's datatype; an unknown profile version; an unnamed (blank) source, field or
 point; a CSV row with more cells (or fewer) than the header; rows that do not end at a complete
-row; a key or column no field describes; and each limit above.
+row; a key or column no field describes, a key written twice, and a field the CSV header does
+not name; two fields with one point template; and each limit above.
 
 A refusal that quotes input shows at most 80 characters of each quote, then `… (cut)`, and
 escapes every control, line or paragraph separator and bidirectional formatting character as the

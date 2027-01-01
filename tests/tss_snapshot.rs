@@ -4,9 +4,11 @@
 //! Nothing here fetches anything: the fixtures are in `tests/fixtures/tss`.
 
 use ikigai_log::tss::{
-    canonical_utc, pin, snapshot_name, transrept, Field, Form, Metadata, Snapshot, FRACTION_DIGITS,
-    MAX_FIELDS, PROFILE_VERSION, XSD_DATE_TIME, XSD_DECIMAL, XSD_INTEGER,
+    canonical_utc, pin, snapshot_name, transrept, Field, Form, Metadata, FRACTION_DIGITS,
+    PROFILE_VERSION, XSD_DATE_TIME, XSD_INTEGER,
 };
+#[cfg(feature = "tss")]
+use ikigai_log::tss::{Snapshot, MAX_FIELDS, XSD_DECIMAL};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tss/");
 
@@ -40,10 +42,12 @@ fn refusal(m: &Metadata, rows: &[u8]) -> String {
     transrept(m, rows).unwrap_err().to_string()
 }
 
+#[cfg(feature = "tss")]
 fn ok(m: &Metadata, rows: &[u8]) -> Snapshot {
     transrept(m, rows).unwrap_or_else(|e| panic!("refused: {e}"))
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn rdf_gives_the_hand_written_graph() {
     for source in [42, 43] {
@@ -55,6 +59,7 @@ fn rdf_gives_the_hand_written_graph() {
     }
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn the_graph_parses_back_with_no_blank_node() {
     use oxrdfio::{RdfFormat, RdfParser};
@@ -70,6 +75,7 @@ fn the_graph_parses_back_with_no_blank_node() {
     }
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn offsets_name_one_instant_in_separate_sources() {
     let a = ok(&meta(42, Form::Rdf), &fixture("42.ttl"));
@@ -134,6 +140,7 @@ fn snapshot_name_pinned_vector() {
     );
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn a_snapshot_never_changes_under_its_name() {
     let m = meta(42, Form::Rdf);
@@ -155,6 +162,7 @@ fn a_snapshot_never_changes_under_its_name() {
     assert_ne!(snapshot_name(&m3, &rows).unwrap(), a.name());
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn rdf_refusals() {
     let m = meta(42, Form::Rdf);
@@ -273,8 +281,17 @@ fn metadata_refusals() {
     let mut m = meta(42, Form::Rdf);
     m.values[0].point_template = "urn:x:{time}:{dur}".to_owned();
     assert!(refusal(&m, b"").contains("one variable {time}"));
+    // Two fields whose readings would share one name.
+    let mut m = meta(42, Form::Rdf);
+    m.values[1].point_template = m.values[0].point_template.clone();
+    let e = refusal(&m, b"");
+    assert!(
+        e.contains("template of field \"wait\" is also another field's"),
+        "{e}"
+    );
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn refusals_escape_and_cut_quoted_input() {
     let m = meta(42, Form::Rdf);
@@ -294,6 +311,7 @@ fn refusals_escape_and_cut_quoted_input() {
     assert!(e.len() < 400, "{e}");
 }
 
+#[cfg(feature = "tss")]
 fn with_fields(n: usize, form: Form) -> Metadata {
     let mut m = meta(42, form);
     m.values = (0..n - 1)
@@ -307,6 +325,7 @@ fn with_fields(n: usize, form: Form) -> Metadata {
     m
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn field_bound() {
     assert!(transrept(&with_fields(MAX_FIELDS, Form::Rdf), b"").is_ok());
@@ -314,6 +333,7 @@ fn field_bound() {
     assert!(e.contains("MAX_FIELDS"), "{e}");
 }
 
+#[cfg(feature = "tss")]
 #[test]
 fn an_empty_source_has_no_readings() {
     let s = ok(&meta(42, Form::Rdf), b"");
@@ -323,9 +343,10 @@ fn an_empty_source_has_no_readings() {
 
 #[cfg(not(feature = "tss"))]
 #[test]
-fn without_the_feature_csv_and_json_are_refused_by_name() {
+fn without_the_feature_every_form_is_refused_by_name() {
     assert!(refusal(&meta(42, Form::Csv), &fixture("42.csv")).contains("`tss` feature"));
     assert!(refusal(&meta(42, Form::Json), &fixture("42.json")).contains("`tss` feature"));
+    assert!(refusal(&meta(42, Form::Rdf), &fixture("42.ttl")).contains("`tss` feature"));
 }
 
 #[cfg(feature = "tss")]
@@ -428,6 +449,12 @@ mod formats {
         assert!(e.contains("key \"dur\" that is not a JSON string"), "{e}");
         let e = refusal(&m, br#"[{"time":"2026-12-16T00:00:30Z","speed":"1"}]"#);
         assert!(e.contains("key \"speed\""), "{e}");
+        // One key twice, the second time escaped: never the last of the two in silence.
+        let e = refusal(
+            &m,
+            br#"[{"time":"2026-12-16T00:00:30Z","dur":"1","\u0064ur":"2"}]"#,
+        );
+        assert!(e.contains("JSON row 1 has key \"dur\" twice"), "{e}");
         let e = refusal(
             &m,
             br#"[{"time":"2026-12-16T00:00:30Z","dur":"1"},{"time":"#,
@@ -508,6 +535,107 @@ mod formats {
         assert!(e.contains("MAX_FIELDS"), "{e}");
     }
 
+    #[test]
+    fn a_csv_header_names_every_field() {
+        let e = refusal(&meta(42, Form::Csv), b"time,dur\n2026-12-16T00:00:30Z,1\n");
+        assert!(e.contains("has no column \"wait\""), "{e}");
+    }
+
+    /// `n` points, each named through one prefix of `len` bytes.
+    fn prefixed(len: usize, n: usize) -> Vec<u8> {
+        let mut s = format!(
+            "@prefix p: <urn:{}:> .\n@prefix tss: <https://w3id.org/tss#> .\n",
+            "x".repeat(len)
+        );
+        for i in 0..n {
+            s.push_str(&format!(
+                "<urn:log:series:publisher:demo:id:42> tss:hasPoint p:{i} .\n"
+            ));
+        }
+        s.into_bytes()
+    }
+
+    #[test]
+    fn rdf_held_bound() {
+        let m = meta(42, Form::Rdf);
+        // Each statement holds its four names and a fixed cost. Well inside the bound, the
+        // rows are read and refused for their own reason; well past it, for the bound.
+        let e = refusal(&m, &prefixed(4000, 10_000));
+        assert!(
+            e.contains("is not linked") || e.contains("0 tss:field"),
+            "{e}"
+        );
+        let e = refusal(&m, &prefixed(4000, 16_000));
+        assert!(e.contains("MAX_RDF_HELD_BYTES"), "{e}");
+        // A base that each line extends, and prefixes that each resolve against it.
+        let mut s = String::from("@base <http://example.org/> .\n");
+        for _ in 0..100 {
+            s.push_str(&format!("@base <{}/> .\n", "x".repeat(4000)));
+        }
+        for i in 0..1000 {
+            s.push_str(&format!("@prefix p{i}: <{i}> .\n"));
+        }
+        let e = refusal(&m, s.as_bytes());
+        assert!(e.contains("MAX_RDF_HELD_BYTES"), "{e}");
+    }
+
+    /// Statements nested as the object of each other, one level a line.
+    fn nested(levels: usize) -> Vec<u8> {
+        format!(
+            "<urn:a> <urn:p> {}<urn:b>{} .\n",
+            "<<( <urn:a> <urn:p>\n".repeat(levels),
+            " )>>\n".repeat(levels)
+        )
+        .into_bytes()
+    }
+
+    /// Runs only in the child that `deep_rdf_is_refused_on_a_2_mib_thread` starts.
+    #[test]
+    fn deep_rdf_child() {
+        if std::env::var_os("IKIGAI_LOG_TSS_DEEP_CHILD").is_none() {
+            return;
+        }
+        let worker = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let m = meta(42, Form::Rdf);
+                let e = refusal(&m, &nested(40_000));
+                assert!(e.contains("nests statements deeper"), "{e}");
+                // Under the bound they are parsed, and no point holds one.
+                let e = refusal(&m, &nested(8));
+                assert!(e.contains("which an embedded point"), "{e}");
+            })
+            .unwrap();
+        worker.join().unwrap();
+        println!("deep rdf refused on a 2 MiB thread");
+    }
+
+    /// Runs the test `child` in a process of its own, because a stack overflow ends the whole
+    /// process, and asserts that it ran to its last line.
+    fn in_a_child(child: &str, last_line: &str) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child, "--nocapture", "--test-threads=1"])
+            .env("IKIGAI_LOG_TSS_DEEP_CHILD", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains(last_line), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn deep_rdf_is_refused_on_a_2_mib_thread() {
+        in_a_child(
+            "formats::deep_rdf_child",
+            "deep rdf refused on a 2 MiB thread",
+        );
+    }
+
     /// Runs only in the child that `deep_json_is_refused_on_a_2_mib_thread` starts.
     #[test]
     fn deep_json_child() {
@@ -528,26 +656,9 @@ mod formats {
 
     #[test]
     fn deep_json_is_refused_on_a_2_mib_thread() {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "formats::deep_json_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("IKIGAI_LOG_TSS_DEEP_CHILD", "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&out.stderr)
+        in_a_child(
+            "formats::deep_json_child",
+            "deep json refused on a 2 MiB thread",
         );
-        assert!(
-            stdout.contains("deep json refused on a 2 MiB thread"),
-            "{stdout}"
-        );
-        assert!(stdout.contains("1 passed"), "{stdout}");
     }
 }

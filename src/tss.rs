@@ -10,10 +10,13 @@
 //! The terms are those of the RDF Time Series Sources draft pinned in [`pin`]. Nothing is
 //! copied from the draft: only the IRIs of the terms used here are constants below.
 //!
-//! CSV and JSON reading need the `tss` feature, which is off by default. Embedded RDF is read
-//! with `oxrdfio`, which this crate already depends on.
+//! Reading rows needs the `tss` feature, which is off by default. Embedded RDF goes through the
+//! bounds every RDF door here shares (`ikigai_rdf`): nesting before the parse, and what the
+//! parsed statements hold.
 
-use std::collections::{BTreeMap, HashMap};
+#[cfg(feature = "tss")]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -52,6 +55,7 @@ pub const TSS_TIME: &str = "https://w3id.org/tss#time";
 /// `tss:value`: the reading, a literal of the field's datatype.
 pub const TSS_VALUE: &str = "https://w3id.org/tss#value";
 
+#[cfg(feature = "tss")]
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 /// `xsd:dateTime`.
 pub const XSD_DATE_TIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
@@ -78,6 +82,9 @@ pub const MAX_ROWS: usize = 10_000;
 pub const MAX_FIELDS: usize = 16;
 /// Deepest JSON nesting: an array of flat objects is depth 2. Checked before the parse.
 pub const MAX_JSON_DEPTH: usize = 2;
+/// Most bytes the statements of embedded RDF may hold once parsed, every name counted in full:
+/// a prefix lets a short text name long IRIs, so the bytes of the rows do not bound this.
+pub const MAX_RDF_HELD_BYTES: usize = 64 << 20;
 /// Fraction digits of a second kept in a point's name: milliseconds, never rounded.
 pub const FRACTION_DIGITS: usize = 3;
 
@@ -417,7 +424,7 @@ fn check_metadata(meta: &Metadata) -> Result<(), Refusal> {
     }
     let mut columns = vec![meta.time.column.as_str()];
     let mut iris = vec![meta.time.iri.as_str()];
-    for f in &meta.values {
+    for (i, f) in meta.values.iter().enumerate() {
         check_iri("value field node", &f.iri)?;
         check_column(&f.column)?;
         if columns.contains(&f.column.as_str()) {
@@ -447,6 +454,15 @@ fn check_metadata(meta: &Metadata) -> Result<(), Refusal> {
         {
             return refuse(format!(
                 "The point template of field \"{}\" must hold the one variable {variable} and no other; rewrite it.",
+                f.column
+            ));
+        }
+        if meta.values[..i]
+            .iter()
+            .any(|other| other.point_template == f.point_template)
+        {
+            return refuse(format!(
+                "The point template of field \"{}\" is also another field's, so two readings of one row would share a name; give each field its own.",
                 f.column
             ));
         }
@@ -632,6 +648,7 @@ fn check_value(value: &str, datatype: &str) -> Result<(), &'static str> {
     }
 }
 
+#[cfg(feature = "tss")]
 fn check_row_bytes(label: &str, len: usize) -> Result<(), Refusal> {
     if len > MAX_ROW_BYTES {
         return refuse(format!(
@@ -653,6 +670,14 @@ fn read_csv(_: &Metadata, _: &[u8]) -> Result<Vec<RawRow>, Refusal> {
 fn read_json(_: &Metadata, _: &[u8]) -> Result<Vec<RawRow>, Refusal> {
     refuse(
         "This build reads no embedded JSON source; build ikigai-log with the `tss` feature."
+            .to_owned(),
+    )
+}
+
+#[cfg(not(feature = "tss"))]
+fn read_rdf(_: &Metadata, _: &[u8], _: String) -> Result<Snapshot, Refusal> {
+    refuse(
+        "This build reads no embedded RDF source; build ikigai-log with the `tss` feature."
             .to_owned(),
     )
 }
@@ -733,6 +758,12 @@ fn read_csv(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
                     meta.time.column
                 ));
             };
+            if let Some(v) = map.iter().position(Option::is_none) {
+                return refuse(format!(
+                    "The CSV header has no column \"{}\" for its field; add it, with empty cells where there is no value, or leave the field out of the source.",
+                    meta.values[v].column
+                ));
+            }
             time_at = t;
             width = record.len();
             header = Some(map);
@@ -826,6 +857,35 @@ fn json_shape(rows: &[u8]) -> Result<Vec<(usize, usize)>, Refusal> {
     Ok(spans)
 }
 
+/// One row object with every key kept in order: a map would keep the last of two equal keys
+/// and lose a reading without a word.
+#[cfg(feature = "tss")]
+struct JsonRow(Vec<(String, serde_json::Value)>);
+
+#[cfg(feature = "tss")]
+impl<'de> serde::Deserialize<'de> for JsonRow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Row;
+        impl<'de> serde::de::Visitor<'de> for Row {
+            type Value = JsonRow;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a row object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<JsonRow, A::Error> {
+                let mut row = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    row.push(entry);
+                }
+                Ok(JsonRow(row))
+            }
+        }
+        deserializer.deserialize_map(Row)
+    }
+}
+
 #[cfg(feature = "tss")]
 fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
     use serde_json::Value;
@@ -839,16 +899,23 @@ fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
             spans.len()
         ));
     }
-    let parsed: Vec<serde_json::Map<String, Value>> =
-        serde_json::from_slice(rows).map_err(|e| {
-            let e = cut(&e);
-            Refusal::new(format!(
-                "The JSON rows are not one array of row objects ({e}); write them as one."
-            ))
-        })?;
+    let parsed: Vec<JsonRow> = serde_json::from_slice(rows).map_err(|e| {
+        let e = cut(&e);
+        Refusal::new(format!(
+            "The JSON rows are not one array of row objects ({e}); write them as one."
+        ))
+    })?;
     let mut out = Vec::with_capacity(parsed.len());
-    for (n, object) in parsed.into_iter().enumerate() {
+    for (n, JsonRow(object)) in parsed.into_iter().enumerate() {
         let label = format!("JSON row {}", n + 1);
+        for (i, (key, _)) in object.iter().enumerate() {
+            if object[..i].iter().any(|(other, _)| other == key) {
+                let key = cut(key);
+                return refuse(format!(
+                    "{label} has key \"{key}\" twice; write it once, because only one of the two can be the reading."
+                ));
+            }
+        }
         let mut time = None;
         let mut cells = vec![None; meta.values.len()];
         for (key, value) in object {
@@ -882,6 +949,7 @@ fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
 // ---------------------------------------------------------------------------------------------
 // Embedded RDF
 
+#[cfg(feature = "tss")]
 #[derive(Default)]
 struct RdfPoint {
     linked: bool,
@@ -890,6 +958,21 @@ struct RdfPoint {
     value: Vec<(String, String)>,
 }
 
+/// A refusal of the shared RDF bounds, as this profile's one sentence.
+#[cfg(feature = "tss")]
+fn rdf_bound(error: ikigai_core::Error) -> Refusal {
+    Refusal::new(match error {
+        ikigai_core::Error::OverBudget { .. } => format!(
+            "The embedded RDF holds more than {MAX_RDF_HELD_BYTES} bytes once parsed, every name counted in full (MAX_RDF_HELD_BYTES); shorten its names or split the series into more snapshots."
+        ),
+        _ => format!(
+            "The embedded RDF nests statements deeper than {} levels; write each point as plain statements about a named node.",
+            ikigai_rdf::MAX_TURTLE_NESTING
+        ),
+    })
+}
+
+#[cfg(feature = "tss")]
 fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refusal> {
     use oxrdf::{NamedOrBlankNode, Term};
     use oxrdfio::{RdfFormat, RdfParser};
@@ -902,6 +985,11 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
     for (n, line) in rows.split(|&b| b == b'\n').enumerate() {
         check_row_bytes(&format!("RDF line {}", n + 1), line.len() + 1)?;
     }
+    let Ok(text) = std::str::from_utf8(rows) else {
+        return refuse("The embedded RDF is not UTF-8; write it as UTF-8.".to_owned());
+    };
+    let mut held = ikigai_rdf::ParsedBytes::for_turtle(text, None, MAX_RDF_HELD_BYTES, "rows")
+        .map_err(rdf_bound)?;
     let mut points: BTreeMap<String, RdfPoint> = BTreeMap::new();
     for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(rows) {
         let quad = quad.map_err(|e| {
@@ -910,6 +998,7 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
                 "The embedded RDF is not complete Turtle ({e}); write whole statements."
             ))
         })?;
+        held.add_quad(&quad).map_err(rdf_bound)?;
         let subject = match &quad.subject {
             NamedOrBlankNode::NamedNode(n) => n.as_str().to_owned(),
             other => {
@@ -1028,11 +1117,14 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
         named.push((time.clone(), v, iri));
     }
     let readings = name_rows(meta, rows_by_time.into_values().collect())?;
+    let names: HashMap<(&str, &str), &str> = readings
+        .iter()
+        .map(|r| ((r.time.as_str(), r.field.as_str()), r.point.as_str()))
+        .collect();
     for (time, v, iri) in named {
-        let expected = readings
-            .iter()
-            .find(|r| r.time == time && r.field == meta.values[v].iri)
-            .map(|r| r.point.as_str())
+        let expected = names
+            .get(&(time.as_str(), meta.values[v].iri.as_str()))
+            .copied()
             .unwrap_or_default();
         if iri != expected {
             let iri = cut(&iri);

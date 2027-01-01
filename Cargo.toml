@@ -56,11 +56,14 @@ ikigai-sign = "0.7.0"
 # leaving to chance: the two must agree on what `sha256:` means.
 sha2 = "0.10"
 
-# The `tss` feature (off by default): CSV and embedded-JSON reading for the time series
-# snapshot transreptor in `src/tss.rs`. A host that does not turn it on gets neither crate.
+# The `tss` feature (off by default): reading CSV, embedded JSON and embedded RDF for the time
+# series snapshot transreptor in `src/tss.rs`. A host that does not turn it on gets none of
+# these. ikigai-rdf is the shared home of the bounds on RDF input; 0.7.3 is the first release
+# with `ParsedBytes::for_turtle`. Without its default features it is those checks alone.
 # csv is BurntSushi's RFC 4180 reader (MIT OR Unlicense; 1.4.0 is its latest release).
 csv = { version = "1.4", optional = true }
 serde_json = { version = "1", optional = true }
+ikigai-rdf = { version = "0.7.3", default-features = false, optional = true }
 
 # oxrdf/oxrdfio pull getrandom 0.3, which refuses to compile for
 # wasm32-unknown-unknown until a backend is named — and the browser destination
@@ -69,7 +72,7 @@ serde_json = { version = "1", optional = true }
 # `getrandom_backend` rustflag, hence the `.cargo/config.toml` some sibling
 # crates still carry). Unused at runtime: nothing here generates randomness.
 [features]
-tss = ["dep:csv", "dep:serde_json"]
+tss = ["dep:csv", "dep:serde_json", "dep:ikigai-rdf"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
