@@ -14,7 +14,29 @@ with the first release that changes a public name.
   continues across rotation, and stops at shutdown. `HeartbeatThread` runs it natively.
   Vocabulary: `log:Heartbeat`, `log:tick`, `log:heartbeat`. New: `LogConfig::heartbeat`,
   `Patch::heartbeat`, `Beat`, `Pulse`, `HEARTBEAT_CLASS`, `HEARTBEAT_PERIOD_MILLIS`,
-  `HEARTBEAT_GRACE_MILLIS`, `TICK_KEY`. The published `/ns/log` needs a deploy at release.
+  `HEARTBEAT_GRACE_MILLIS`, `TICK_KEY`.
+- The schedule is recorded: `Heartbeat::begin` and `HeartbeatThread::spawn` write one
+  always-land `log:HeartbeatSchedule` line with `period-ms=30000 grace-ms=5000`, the instance as
+  its subject and the run's `pid=`, so an hour with the heartbeat on and no pulse reads apart
+  from an hour with it off. Vocabulary: `log:HeartbeatSchedule`, `log:heartbeatPeriodMillis`,
+  `log:heartbeatGraceMillis`. New: `Heartbeat::begin`, `Heartbeat::announce`,
+  `HeartbeatThread::spawn_with`, `HeartbeatError`, `HEARTBEAT_SCHEDULE_CLASS`, `PERIOD_KEY`,
+  `GRACE_KEY`. **The published vocabulary at `/ns/log` needs its deploy at release** for these
+  terms and `log:Heartbeat`, `log:tick`, `log:heartbeat`.
+- `heartbeat` written through `urn:log:config` is kept in the layer file and recorded as a
+  `log:ConfigChange` with `effective=next-process-start`: the schedule reads it when the host
+  starts it.
+
+### Changed
+
+- `HeartbeatThread::spawn` answers `Result<Option<_>, HeartbeatError>`: `None` means only "not
+  opted in", and a thread that could not start, or a schedule line that could not be written, is
+  an error. (Unreleased API; no release had the old shape.)
+
+### Downgrading
+
+- An older ikigai-log refuses a `log.toml` holding `heartbeat`. Hosts sharing one `log.toml`
+  should keep it in `{app}.log.toml` until all of them are upgraded.
 
 ## 0.16.1
 

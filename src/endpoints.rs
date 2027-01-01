@@ -1569,6 +1569,14 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
             after.instance.clone(),
         );
     }
+    if after.heartbeat != before.heartbeat {
+        record(
+            CONFIG_CHANGE_CLASS,
+            "heartbeat",
+            before.heartbeat.to_string(),
+            after.heartbeat.to_string(),
+        );
+    }
     // The cadences record under their CONFIG-file names, not their argument
     // names: the entry answers "why did this segment seal like that?", and the
     // answer points at the line an operator would go and read.
@@ -1629,6 +1637,12 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
             "{key}: effective at the {}\n",
             when.replace('-', " ")
         ));
+        if key == "heartbeat" {
+            body.push_str(
+                "heartbeat: the schedule reads this setting when the host starts it, \
+                 so a running schedule keeps going until the host restarts\n",
+            );
+        }
     }
     if changed.is_empty() {
         body.push_str("nothing changed: every value stated is the value in force\n");
@@ -1649,11 +1663,14 @@ fn config_sink(handle: &Arc<LogHandle>, inv: &Invocation<'_>) -> Result<Represen
 /// — change at the next process start: a rotation continues in its writer's
 /// directory under its writer's name and instance lock, because moving the
 /// segments without the lock let a second process take the same name in the
-/// new directory while this one wrote there (#904 item 8).
+/// new directory while this one wrote there (#904 item 8). `heartbeat` too:
+/// the schedule reads it once, when the host starts it.
 #[cfg(not(target_family = "wasm"))]
 fn effective(key: &str) -> &'static str {
     match key {
-        "destination" | "directory" | "instance" => "next-process-start",
+        // The heartbeat schedule reads its setting once, when the host starts
+        // it after opening the writer; a rotation does not restart it.
+        "destination" | "directory" | "instance" | "heartbeat" => "next-process-start",
         _ => "next-segment",
     }
 }

@@ -1045,6 +1045,36 @@ right *shape*: the day bound is the read-side unit and the entry bound is the
 guard against a burst producing a file nothing wants to transrept. But a host that
 installs a tracer should expect to set them, and now it can.
 
+## Heartbeat
+
+Off by default. An operator turns it on in the config home:
+
+```toml
+heartbeat = true   # in log.toml, or in {app}.log.toml for one application
+```
+
+The setting alone starts nothing: the host must also start the schedule after it opens its
+writer, with `HeartbeatThread::spawn(handle, report)` (or by driving `Heartbeat` itself), and stop
+it before closing the writer. `spawn` answers `Ok(None)` when the config does not opt in, and an
+error naming the reason when it opted in and the schedule could not start.
+
+The setting is read once, when the host starts the schedule, so a change, whether by editing the
+file or through `urn:log:config` (`heartbeat = true` as `content`), takes effect at the next start
+of the host, not at the next segment. The config write says so and records a `log:ConfigChange`
+with `effective=next-process-start`.
+
+When the schedule starts it writes one always-land line naming what to expect:
+
+```text
+2027-01-01T16:28:30.002Z log:HeartbeatSchedule urn:ikigai:instance:serve seq=2 period-ms=30000 grace-ms=5000 pid=4242
+```
+
+Then one `log:Heartbeat tick=<i>` per tick, every 30 seconds, written only inside 5 seconds of
+grace; a missed tick is skipped, never backfilled. An hour with the heartbeat on and no pulse
+follows a `log:HeartbeatSchedule`; an hour with it off has none. Sleep leaves no gap in the tick
+count, because the schedule's monotonic clock stops too: compare the written times as well, and
+read consecutive ticks more than 35 seconds apart as time the schedule did not run.
+
 ## Retention
 
 `[rotation]` only splits segments. `[retention]` bounds the directory: a closed segment that
@@ -1115,6 +1145,10 @@ retention; state the `head=` instead.
 denies unknown fields (the error names the table). Remove `[retention]` before downgrading. A
 downgraded release ignores the record file and the archive. After a re-upgrade the record still
 matches unless you pruned by hand in between, which verify reports.
+
+⚠ An older ikigai-log refuses a `log.toml` that has `heartbeat`, for the same reason. Hosts that
+share one `log.toml` should keep `heartbeat = true` in their own `{app}.log.toml` until all of them
+are upgraded, and remove it before downgrading.
 
 ## Two invariants worth knowing before you extend it
 

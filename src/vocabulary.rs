@@ -99,6 +99,9 @@ pub const PROCESS_START_CLASS: &str = "https://ikigai-rs.dev/ns/log#ProcessStart
 pub const PROCESS_STOP_CLASS: &str = "https://ikigai-rs.dev/ns/log#ProcessStop";
 /// `log:Heartbeat` — always-land, one pulse of the opt-in host heartbeat.
 pub const HEARTBEAT_CLASS: &str = "https://ikigai-rs.dev/ns/log#Heartbeat";
+/// `log:HeartbeatSchedule` — always-land, written once when a host starts the
+/// opt-in heartbeat schedule, naming its period and grace.
+pub const HEARTBEAT_SCHEDULE_CLASS: &str = "https://ikigai-rs.dev/ns/log#HeartbeatSchedule";
 /// `log:ConfigChange` — always-land.
 pub const CONFIG_CHANGE_CLASS: &str = "https://ikigai-rs.dev/ns/log#ConfigChange";
 /// `log:LevelChange` — always-land.

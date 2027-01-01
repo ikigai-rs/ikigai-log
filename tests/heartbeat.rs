@@ -370,10 +370,14 @@ fn read_lines(path: &Path) -> Vec<String> {
 #[test]
 fn the_native_driver_spawns_only_when_opted_in_and_stops_promptly() {
     let (off, _) = buffered(LogConfig::default().with_destination(Destination::Console));
-    assert!(ikigai_log::HeartbeatThread::spawn(off, |_| {}).is_none());
+    assert!(ikigai_log::HeartbeatThread::spawn(off, |_| {})
+        .expect("not opted in is not an error")
+        .is_none());
 
     let (handle, lines) = buffered(on());
-    let thread = ikigai_log::HeartbeatThread::spawn(handle.clone(), |_| {}).expect("opted in");
+    let thread = ikigai_log::HeartbeatThread::spawn(handle.clone(), |_| {})
+        .expect("started")
+        .expect("opted in");
     let started = std::time::Instant::now();
     // Stopped long before the first tick is due: it returns at once, not
     // after 30 seconds, and no pulse landed.
@@ -381,4 +385,243 @@ fn the_native_driver_spawns_only_when_opted_in_and_stops_promptly() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     handle.close(at(T0 + 1)).unwrap();
     assert!(ticks(&lines.lock().unwrap()).is_empty());
+}
+
+fn sink_config(handle: &Arc<LogHandle>, body: &str) -> Result<String, String> {
+    use ikigai_core::{ArgRef, Capability, Clock, Iri, Kernel, Request, Time, Verb};
+    struct Fixed;
+    impl Clock for Fixed {
+        fn now(&self) -> Time {
+            Time::from_millis(T0 + 100_000)
+        }
+    }
+    let kernel = Kernel::new(Arc::new(ikigai_log::endpoints::space(handle.clone())))
+        .with_clock(Arc::new(Fixed));
+    let r = Request::new(Verb::Sink, Iri::parse(ikigai_log::CONFIG_IRI).unwrap())
+        .with_arg("content", ArgRef::Inline(body.as_bytes().to_vec()));
+    futures::executor::block_on(kernel.issue(r, &Capability::root()))
+        .map(|repr| String::from_utf8(repr.bytes.to_vec()).unwrap())
+        .map_err(|e| e.to_string())
+}
+
+fn lines_in(dir: &Path, needle: &str) -> Vec<String> {
+    segment_files(dir)
+        .iter()
+        .flat_map(|p| read_lines(p))
+        .filter(|l| l.contains(needle))
+        .collect()
+}
+
+/// Round 2, point 1: `heartbeat` written through `urn:log:config` reaches the
+/// layer file, is recorded as a `log:ConfigChange`, and the answer says it
+/// takes effect at the next start of the host. On, then off.
+#[test]
+fn the_config_sink_writes_and_records_the_heartbeat_on_and_off() {
+    let home = scratch("sink-home");
+    let dir = scratch("sink-dir");
+    let handle = Arc::new(LogHandle::new(
+        Some(home.clone()),
+        None,
+        LogConfig::default()
+            .with_instance("bug:beat")
+            .with_destination(Destination::File)
+            .with_directory(&dir),
+    ));
+    assert!(handle
+        .open(Vocabulary::shared_builtin(), at(T0))
+        .expect("open"));
+    let layer = ikigai_log::load::target_layer(&home, None).unwrap();
+
+    for (to, from) in [(true, false), (false, true)] {
+        let said = sink_config(&handle, &format!("heartbeat = {to}\n")).unwrap();
+        assert!(!said.contains("nothing changed"), "{said}");
+        assert!(
+            said.contains("heartbeat: effective at the next process start"),
+            "{said}"
+        );
+        assert!(said.contains("recorded: heartbeat"), "{said}");
+        assert_eq!(handle.config().heartbeat, to);
+        let text = std::fs::read_to_string(&layer).unwrap();
+        assert!(text.contains(&format!("heartbeat = {to}\n")), "{text}");
+        let changes = lines_in(&dir, "log:ConfigChange");
+        assert!(
+            changes.iter().any(|l| l.contains("key=heartbeat")
+                && l.contains(&format!("from={from}"))
+                && l.contains(&format!("to={to}"))
+                && l.contains("effective=next-process-start")),
+            "{changes:?}"
+        );
+        // What the file says is what a restarted host reads.
+        let reread = ikigai_log::load::complete_in(&home, None, LogConfig::default()).unwrap();
+        assert_eq!(reread.heartbeat, to);
+    }
+    // Restating the value in force is not a change.
+    let said = sink_config(&handle, "heartbeat = false\n").unwrap();
+    assert!(said.contains("nothing changed"), "{said}");
+    handle.close(at(T0 + 200_000)).unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 2, point 2: the schedule is recorded when it starts, at the level
+/// that is always written, naming the period, the grace, the instance and the
+/// run, so a silent hour with the heartbeat on reads differently from a silent
+/// hour with it off.
+#[test]
+fn a_reader_can_tell_a_silent_hour_on_from_a_silent_hour_off() {
+    let hour = |config: LogConfig| -> String {
+        let (handle, lines) = buffered(config);
+        // Started right after the writer opened, then an hour with no pulse:
+        // the host stalled before tick 0 and never polled again.
+        let beat = Heartbeat::begin(&handle, 0, at(T0 + 1)).unwrap();
+        assert_eq!(beat.is_some(), handle.config().heartbeat);
+        handle.close(at(T0 + 3_600_000)).unwrap();
+        let lines = lines.lock().unwrap();
+        assert!(ticks(&lines).is_empty());
+        lines.join("\n") + "\n"
+    };
+    let quiet = on().with_level("error").unwrap();
+    let on_text = hour(quiet.clone());
+    let off_text = hour(LogConfig {
+        heartbeat: false,
+        ..quiet
+    });
+
+    // The line: after the run's log:ProcessStart, attributed to the instance,
+    // with the period, the grace and the run's pid.
+    let schedule = on_text
+        .lines()
+        .find(|l| l.contains(" log:HeartbeatSchedule "))
+        .expect("the schedule is recorded even at level error");
+    let start = on_text.find("log:ProcessStart").unwrap();
+    assert!(start < on_text.find("log:HeartbeatSchedule").unwrap());
+    assert!(schedule.starts_with(&at(T0 + 1).render()), "{schedule}");
+    assert!(
+        schedule.contains(" urn:ikigai:instance:bug:beat "),
+        "{schedule}"
+    );
+    assert!(schedule.contains(" period-ms=30000"), "{schedule}");
+    assert!(schedule.contains(" grace-ms=5000"), "{schedule}");
+    let pid = format!(" pid={}", std::process::id());
+    assert!(schedule.contains(&pid), "{schedule}");
+    let process_start = on_text
+        .lines()
+        .find(|l| l.contains("log:ProcessStart"))
+        .unwrap();
+    assert!(
+        process_start.contains(&pid),
+        "the same run: {process_start}"
+    );
+    assert!(!off_text.contains("HeartbeatSchedule"), "{off_text}");
+
+    // In the graph: a typed node with declared, typed properties; no blank
+    // node and no undeclared key.
+    let on_graph =
+        ikigai_log::to_turtle(&on_text, Vocabulary::builtin(), &Default::default()).unwrap();
+    let off_graph =
+        ikigai_log::to_turtle(&off_text, Vocabulary::builtin(), &Default::default()).unwrap();
+    assert!(on_graph.contains("log:HeartbeatSchedule"), "{on_graph}");
+    assert!(
+        on_graph.contains("log:heartbeatPeriodMillis 30000"),
+        "{on_graph}"
+    );
+    assert!(
+        on_graph.contains("log:heartbeatGraceMillis 5000"),
+        "{on_graph}"
+    );
+    assert!(!on_graph.contains("undeclaredKey"), "{on_graph}");
+    assert!(!on_graph.contains("_:"), "no blank nodes: {on_graph}");
+    assert!(!off_graph.contains("HeartbeatSchedule"), "{off_graph}");
+}
+
+#[test]
+fn begin_refuses_when_no_segment_is_open() {
+    let handle = LogHandle::new(None, None, on());
+    let refused = Heartbeat::begin(&handle, 0, at(T0))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no log segment is open"), "{refused}");
+    assert!(refused.contains("open the writer"), "{refused}");
+    // Off is never an error, open or not.
+    assert!(
+        Heartbeat::begin(&LogHandle::new(None, None, LogConfig::default()), 0, at(T0))
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Round 2, point 3: a jump of the wall clock and none of the monotonic one,
+/// as after a suspend, leaves consecutive ticks; only the written times show
+/// the hour the schedule did not run.
+#[test]
+fn a_wall_clock_jump_keeps_the_tick_count_and_shows_in_the_times() {
+    let (handle, lines) = buffered(on());
+    let mut beat = Heartbeat::start(0);
+    assert_eq!(wrote(&beat.poll(&handle, P, at(T0 + P)).unwrap()), Some(0));
+    let jump = 3_600_000;
+    let after = beat.poll(&handle, 2 * P, at(T0 + 2 * P + jump)).unwrap();
+    assert!(after.missed.is_empty(), "no tick is missed: {after:?}");
+    assert_eq!(wrote(&after), Some(1));
+
+    let lines = lines.lock().unwrap();
+    assert_eq!(ticks(&lines), vec![0, 1]);
+    let stamps: Vec<&str> = lines
+        .iter()
+        .filter(|l| l.contains(" log:Heartbeat "))
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    // What a reader compares: the written times are an hour and 30 seconds
+    // apart, far more than period plus grace, though the ticks run on.
+    assert_eq!(
+        stamps,
+        vec![at(T0 + P).render(), at(T0 + 2 * P + jump).render()]
+    );
+    assert!(2 * P + jump - P > P + G);
+}
+
+/// Round 2, point 5: a thread the system refuses is an error naming why and
+/// what to do, never `None`, and no schedule line claims it runs.
+#[test]
+fn a_thread_that_cannot_start_is_an_error() {
+    let (handle, lines) = buffered(on());
+    // A petabyte of stack: more address space than the system has.
+    let builder = std::thread::Builder::new().stack_size(1 << 50);
+    let refused = ikigai_log::HeartbeatThread::spawn_with(builder, handle.clone(), |_| {});
+    let error = match refused {
+        Err(error) => error,
+        Ok(Some(_)) => panic!("the thread started"),
+        Ok(None) => panic!("None means not opted in, and this host opted in"),
+    };
+    assert!(
+        matches!(error, ikigai_log::HeartbeatError::Spawn(_)),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(text.starts_with("heartbeat not started: "), "{text}");
+    assert!(text.contains("heartbeat = false"), "{text}");
+    handle.close(at(T0 + 1)).unwrap();
+    assert!(!lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("Heartbeat")));
+}
+
+#[test]
+fn the_native_driver_records_its_schedule() {
+    let (handle, lines) = buffered(on());
+    let thread = ikigai_log::HeartbeatThread::spawn(handle.clone(), |_| {})
+        .unwrap()
+        .unwrap();
+    thread.stop();
+    handle.close(at(T0 + 1)).unwrap();
+    let lines = lines.lock().unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.contains(" log:HeartbeatSchedule "))
+            .count(),
+        1,
+        "{lines:#?}"
+    );
 }

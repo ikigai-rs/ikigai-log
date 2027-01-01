@@ -46,8 +46,13 @@ This is a library a host uses to write and read its log. People read its files w
 - **Heartbeat lines** (`src/heartbeat.rs`), only when a host opts in with `heartbeat = true`:
   one `… log:Heartbeat <instance IRI> seq=… tick=…` entry per on-time tick, for example
   `2027-01-01T16:30:00.000Z log:Heartbeat urn:ikigai:instance:serve seq=7 tick=3`. No free text:
-  the subject is the instance and `tick=` is an integer counting from 0 at each process start, so
-  a missing tick reads as a gap in the count without arithmetic on the times.
+  the subject is the instance and `tick=` is an integer counting from 0 at each process start. A
+  missed tick reads as a gap in the count, but sleep leaves no gap: the schedule's monotonic clock
+  stops while the machine sleeps, so the pulse after waking carries the next tick. A reader must
+  compare the written times as well: consecutive ticks more than 35 seconds apart mean the
+  schedule was not running between them. When the schedule starts it writes one
+  `… log:HeartbeatSchedule <instance IRI> seq=… period-ms=30000 grace-ms=5000 pid=…` line, so an
+  hour with the heartbeat on and no pulse reads differently from an hour with it off.
 - **The verify report** from `urn:log:verify` (`ChainReport::render` in `src/chain.rs`,
   `text/plain`): one `segment <iri> OK|BROKEN|UNCHECKED entries=… seals=… level=… prev=… signed=… head=…`
   line per segment, each finding indented under it and prefixed `BROKEN`, `unchecked` or
@@ -146,7 +151,7 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
 | Retention errors and continued logging | Pass | `cargo test --all-targets` on 2027-01-01 with Cargo and rustc 1.100.1 on macOS. The three `failure_names_the_segment_and_progress` tests pin the failure sentences. The `folded_instance` and `unreadable_record_stops_retention_but_writing_continues` tests check the names, next action or read failure and continued writing. |
 | Bounded parse errors | Pass | The same run includes `tests/error_text.rs` (`parse_errors_cut_long_quotes_without_splitting_an_escape`) and `tests/retention.rs` (`damaged_header_error_is_short`). They check the cut marker, complete escapes and the length of the verify finding for 4,096 zero bytes. |
-| Heartbeat line: one line, integer columns, off by default | Pass | `tests/heartbeat.rs`, run by `cargo test` on 2027-01-01 with Cargo and rustc 1.100.1 on macOS, against the ledger #5051 branch; CI repeats it. Checks the `tick=` column, the UTC stamp and instance subject, that nothing is written unless opted in, and the Turtle round trip with no undeclared key. Checks bytes, not comprehension; no assistive technology. |
+| Heartbeat line: one line, integer columns, off by default | Pass | `tests/heartbeat.rs`, run by `cargo test` on 2027-01-01 with Cargo and rustc 1.100.1 on macOS, against the ledger #5051 branch; CI repeats it. Checks the `tick=` column, the UTC stamp and instance subject, that nothing is written unless opted in, the `log:HeartbeatSchedule` line's columns, that a wall-clock jump keeps consecutive ticks while the times show the gap, the config-write answer's wording, the refusal text when the thread cannot start, and the Turtle round trip with no undeclared key. Checks bytes, not comprehension; no assistive technology. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
@@ -208,3 +213,4 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-12-11 | A link reads `unchecked` only when an unreadable file could fill its gap; a deletion beside any other unreadable path still reads `BROKEN`. |
 | 2027-01-01 | Describe retention failures, continued logging and the cut marker in parse errors. |
 | 2027-01-01 | Heartbeat lines (ledger #5051) are listed with their test row. |
+| 2027-01-01 | Heartbeat: the schedule line is listed, and sleep is said to leave no gap in the tick count, so a reader compares the times too (ledger #5051, round 2). |
