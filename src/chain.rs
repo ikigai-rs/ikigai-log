@@ -544,11 +544,15 @@ pub enum Finding {
         /// Last such sequence.
         to: u64,
     },
-    /// The segment's last entry is neither an orderly stop nor a rotation, so the
-    /// process died. **Noted, not breaking**: a crash is not tampering, and a
-    /// file alone cannot tell the two apart — what tells them apart is the
-    /// successor, whose `@prev` cannot match a seal that was never written.
+    /// The segment has no orderly end and its writer's state is unknown.
     UnmarkedEnd {
+        /// The class of the last entry, when there was one.
+        last_class: Option<String>,
+    },
+    /// This process holds the segment open for writing.
+    OpenEnd,
+    /// A later segment links to this unmarked segment's head.
+    CrashedEnd {
         /// The class of the last entry, when there was one.
         last_class: Option<String>,
     },
@@ -599,6 +603,8 @@ impl Finding {
         !matches!(
             self,
             Finding::UnmarkedEnd { .. }
+                | Finding::OpenEnd
+                | Finding::CrashedEnd { .. }
                 | Finding::UnsealedTail { .. }
                 | Finding::CouldNotRead { .. }
                 | Finding::LinkUnchecked { .. }
@@ -743,9 +749,14 @@ impl fmt::Display for Finding {
             Finding::UnmarkedEnd { last_class } => match last_class {
                 Some(class) => write!(
                     f,
-                    "ends on {}, not an orderly stop or a rotation: the process died",
+                    "ends on {}, not an orderly stop or a rotation: its process died or is still writing",
                     shown(class)
                 ),
+                None => f.write_str("has no entries at all"),
+            },
+            Finding::OpenEnd => f.write_str("is open: this process is writing it"),
+            Finding::CrashedEnd { last_class } => match last_class {
+                Some(class) => write!(f, "ends on {}, not an orderly stop or a rotation: the process died", shown(class)),
                 None => f.write_str("has no entries at all"),
             },
             Finding::UnsealedTail { from, to } => write!(
@@ -1526,6 +1537,10 @@ impl ChainWalk {
 /// The checks between two adjacent segments beyond `@prev`: the level bracket
 /// (on `report`) and the rotation's named successor (on `previous`).
 pub(crate) fn link_adjacent(previous: &mut SegmentReport, report: &mut SegmentReport) {
+    if matches!(&report.prev, Prev::Seal(hash) if hash == &previous.head) {
+        mark_crashed_end(previous);
+    }
+
     // The bracket for a level change may be recorded in EITHER segment: the
     // config write lands its entry in whatever segment was open at the time,
     // and the change takes effect at the next one. It must name THIS change.
@@ -1546,6 +1561,17 @@ pub(crate) fn link_adjacent(previous: &mut SegmentReport, report: &mut SegmentRe
     // that follows, the chain was cut — and this is the only check that can
     // see a chain truncated at its HEAD, since nothing else points forward.
     missing_successor(previous, Some(&report.name));
+}
+
+/// A successor naming this head establishes that the unmarked segment ended.
+pub(crate) fn mark_crashed_end(report: &mut SegmentReport) {
+    for finding in &mut report.findings {
+        if let Finding::UnmarkedEnd { last_class } = finding {
+            *finding = Finding::CrashedEnd {
+                last_class: last_class.take(),
+            };
+        }
+    }
 }
 
 /// Report `report`'s named successor as missing unless it is `next`.
