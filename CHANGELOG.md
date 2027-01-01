@@ -3,7 +3,7 @@
 Earlier releases are described in their commit messages and pull requests; this file starts
 with the first release that changes a public name.
 
-## Unreleased (0.16.1)
+## 0.16.1
 
 ### Added
 
@@ -37,7 +37,6 @@ with the first release that changes a public name.
 - **Upgrade:** segment and record names and formats are unchanged. No migration is needed.
   If retention reports a shared record, inspect any mixed entries and choose instance names
   that produce distinct file names before retrying retention. Existing records stay intact.
-
 - `urn:log:verify` separates could-not-check from tampering (ledger #4924). A segment file that
   could not be read (permission, a failed read, gone between listing and opening) was reported
   `segment <path> BROKEN unreadable`, and the links through it as `BROKEN` mismatches; it is now
@@ -53,7 +52,6 @@ with the first release that changes a public name.
   `ChainReport::unchecked`. `SegmentReport::ok` is false for an unchecked segment, and
   `ChainReport::broken` counts only broken ones. A rotation writes `log:ChainBroken` only for a
   broken predecessor.
-
 - **Upgrade:** `urn:log:verify` now verifies segments larger than 16 MiB line by line; directories older releases refused can now return a chain verdict. Persisted data is unchanged. An overlong line or header damages its segment and leaves the chain across it unverifiable.
 
 ## 0.16.0 (breaking, see Upgrading)
