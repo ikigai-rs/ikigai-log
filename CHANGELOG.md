@@ -13,7 +13,8 @@ with the first release that changes a public name.
   (and never core's `span=`/`parent=`); `DoorSpans::start(TraceConfig)` is `None` with no endpoint;
   `DoorSpans::record` never blocks; `DoorSpans::counts` counts spans handed over, sent and failed.
   Uses `opentelemetry_sdk`, `opentelemetry-otlp` and `opentelemetry-semantic-conventions` 0.33.1
-  (semantic conventions 1.42.0). No `OTEL_*` variable is read. The caller's principal is sent as
+  (semantic conventions 1.42.0). No `OTEL_*` or proxy variable is
+  read, and a redirect is not followed. The caller's principal is sent as
   `enduser.id` only when the host sets `TraceConfig::principal`. README lists every column that
   leaves the host.
 - A host that does not turn the feature on gets no new dependency. The crate's `rust-version`

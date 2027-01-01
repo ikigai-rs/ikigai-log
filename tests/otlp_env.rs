@@ -55,10 +55,28 @@ const VARIABLES: [(&str, &str); 24] = [
     ("OTEL_SDK_DISABLED", "true"),
 ];
 
+/// The usual proxy variables. An HTTP client reads them by default, and every span would then go
+/// to the proxy.
+const PROXY_VARIABLES: [&str; 6] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
 #[test]
 fn setting_every_otel_variable_changes_nothing() {
     for (name, value) in VARIABLES {
         std::env::set_var(name, value);
+    }
+    let proxy = collector();
+    for name in PROXY_VARIABLES {
+        std::env::set_var(name, proxy.url.trim_end_matches("/v1/traces"));
+    }
+    for name in ["NO_PROXY", "no_proxy"] {
+        std::env::remove_var(name);
     }
     let collector = collector();
     let spans = DoorSpans::start(TraceConfig {
@@ -79,6 +97,10 @@ fn setting_every_otel_variable_changes_nothing() {
     // With the 1 ms timeouts, the endpoint on port 9, or the sampler read, none would be sent.
     assert_eq!((counts.handed, counts.sent, counts.failed), (10, 10, 0));
 
+    assert!(
+        proxy.received.lock().unwrap().is_empty(),
+        "the spans went to a proxy named in the environment"
+    );
     let received = collector.received.lock().unwrap().clone();
     assert!(
         !received.is_empty(),

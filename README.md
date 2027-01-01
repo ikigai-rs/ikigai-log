@@ -879,7 +879,8 @@ ikigai-log = { version = "0.16", features = ["otlp"] }
 and end (plus `dur=`); the name `{door} {verb}`; the status (`ERROR` only for an outcome the
 server caused); `rpc.system.name` = `ikigai`; `rpc.method` from `verb=`; `ikigai.door` from
 `door=` (and `network.protocol.name` = `http` on the `http` or `web` door); `ikigai.resource`,
-the subject as the host's fold leaves it (by default its scheme and first segment); `ikigai.outcome`
+the subject as the host's fold leaves it (by default a `urn:` and its first segment, an address's
+host and port, or the scheme alone); `ikigai.outcome`
 from `outcome=` (and `error.type` when it is not `ok`); `ikigai.wait_ms`, `ikigai.eval_ms` and
 `ikigai.budget_ms` from `wait=`, `eval=` and `budget=` when the line has them (`eval=` is never
 derived); `ikigai.response.bytes` from `bytes=` (and `http.response.body.size` on the HTTP door);
@@ -887,6 +888,9 @@ and the resource's `service.name` and `service.version`. **The caller's name is 
 the host sets `TraceConfig::principal`, and then as `enduser.id`. Never sent: `q=`, `needs=`,
 `grant=`, `session=`, `credential=`, the full subject, any address, and the caller's
 `tracestate`. The HTTP client passes only `content-type` and `content-encoding` headers.
+
+**Spans go to the configured address only.** A redirect is not followed (its spans count as
+failed), and `HTTP_PROXY` and the other proxy variables are not read.
 
 **A stopped collector never slows a request.** `record` is a non-blocking hand-off to a bounded
 queue; a full queue drops the new span. `DoorSpans::counts` says how many spans were handed over,

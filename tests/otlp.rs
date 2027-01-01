@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use ikigai_log::otlp::{span_for, DoorSpans, Protocol, RenderOptions, TraceConfig, TraceError};
+use ikigai_log::otlp::{
+    fold_to_first_segment, span_for, DoorSpans, Protocol, RenderOptions, TraceConfig, TraceError,
+};
 use ikigai_log::{Access, Caller, Entry, Timestamp};
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry::Value;
@@ -337,4 +339,47 @@ fn a_refused_endpoint_is_quoted_escaped_on_one_line() {
         "{error}"
     );
     assert!(error.ends_with("cannot be a collector endpoint: it must be an http:// URL"));
+}
+
+/// A collector's redirect is an answer that is not a success. Following it would send the spans
+/// to an address the operator never configured.
+#[test]
+fn a_redirect_is_not_followed_and_its_spans_count_as_failed() {
+    let elsewhere = collector();
+    let spans = DoorSpans::start(TraceConfig {
+        endpoint: Some(redirecting_to(&elsewhere.url)),
+        ..TraceConfig::default()
+    })
+    .unwrap()
+    .expect("configured");
+    assert!(spans.record(&traced_line(), true));
+    let _ = spans.flush();
+    let counts = spans.shutdown(Duration::from_secs(5));
+    assert!(
+        elsewhere.received.lock().unwrap().is_empty(),
+        "the spans went to an address the operator did not configure"
+    );
+    assert_eq!((counts.handed, counts.sent, counts.failed), (1, 0, 1));
+}
+
+/// A line's subject can be any IRI a caller asked for. Only a `urn:` has a first segment that
+/// names a kind of thing; in any other scheme what follows the colon can be the content itself.
+#[test]
+fn the_default_fold_keeps_no_content_of_another_scheme() {
+    for (subject, folded) in [
+        ("urn:iki:ledger:default:item:4820", "urn:iki:{rest}"),
+        ("URN:iki:ledger", "URN:iki:{rest}"),
+        ("urn:iki", "urn:iki:{rest}"),
+        ("https://example.org/a/b", "https://example.org/{rest}"),
+        (
+            "https://pat:secret@example.org/a",
+            "https://example.org/{rest}",
+        ),
+        ("mailto:pat@example.org", "mailto:{rest}"),
+        ("data:text/plain,a%20private%20note", "data:{rest}"),
+        ("tel:+15550100", "tel:{rest}"),
+        ("no scheme at all", "{rest}"),
+    ] {
+        assert_eq!(fold_to_first_segment(subject), folded, "{subject}");
+    }
 }

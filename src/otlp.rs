@@ -59,6 +59,11 @@
 //! sends through passes only `content-type` and `content-encoding`, so an
 //! `OTEL_EXPORTER_OTLP_HEADERS` the exporter picked up never leaves the host.
 //!
+//! ## Spans go to the configured address only
+//!
+//! A redirect is not followed: it is a failed export, and its spans count as failed. The
+//! usual proxy variables (`HTTP_PROXY`, `ALL_PROXY` and the others) are not read.
+//!
 //! ## A stopped collector never slows a request
 //!
 //! [`DoorSpans::record`] is a non-blocking `try_send` into the processor's
@@ -132,22 +137,28 @@ const SENT_HEADERS: [&str; 2] = ["content-type", "content-encoding"];
 /// attribute's cardinality stays bounded. The full subject stays on the line.
 pub type Fold = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// The fold used when a host names none: the scheme and first segment, then
-/// `{rest}`. `urn:iki:ledger:default:item:4820` becomes `urn:iki:{rest}` and
-/// `https://example.org/a/b` becomes `https://example.org/{rest}`.
+/// The fold used when a host names none. A `urn:` keeps its first segment, an address with
+/// `://` keeps its host and port, and any other scheme keeps only its own name, because what
+/// follows the colon there can be the content itself (`mailto:`, `data:`). A user name or
+/// password in an address is dropped.
 ///
 /// ```
 /// assert_eq!(ikigai_log::otlp::fold_to_first_segment("urn:iki:ledger:default:item:4820"), "urn:iki:{rest}");
 /// assert_eq!(ikigai_log::otlp::fold_to_first_segment("https://example.org/a/b"), "https://example.org/{rest}");
+/// assert_eq!(ikigai_log::otlp::fold_to_first_segment("mailto:pat@example.org"), "mailto:{rest}");
 /// ```
 pub fn fold_to_first_segment(subject: &str) -> String {
     if let Some((scheme, rest)) = subject.split_once("://") {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or("");
         return format!("{scheme}://{authority}/{{rest}}");
     }
     let mut parts = subject.splitn(3, ':');
     match (parts.next(), parts.next()) {
-        (Some(scheme), Some(first)) => format!("{scheme}:{first}:{{rest}}"),
+        (Some(scheme), Some(first)) if scheme.eq_ignore_ascii_case("urn") => {
+            format!("{scheme}:{first}:{{rest}}")
+        }
+        (Some(scheme), Some(_)) => format!("{scheme}:{{rest}}"),
         _ => "{rest}".to_string(),
     }
 }
@@ -547,7 +558,11 @@ impl DoorSpans {
         // reqwest's blocking client starts a runtime of its own, which panics
         // inside a host's async runtime, so it is built on a thread of its own.
         let client = std::thread::spawn(move || {
+            // The operator named one address. A redirect or a proxy from the environment
+            // (`HTTP_PROXY` and its kin) would send the spans to another.
             reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
                 .timeout(timeout)
                 .build()
         })
