@@ -634,6 +634,41 @@ log:ProcessStop a rdfs:Class ;
     log:subjectPredicate prov:wasAssociatedWith ;
     rdfs:label "ProcessStop" .
 
+log:Heartbeat a rdfs:Class ;
+    rdfs:subClassOf log:Entry ;
+    log:minLevel log:always ;
+    log:subjectPredicate prov:wasAssociatedWith ;
+    rdfs:label "Heartbeat" ;
+    rdfs:comment "One pulse of a host's opt-in heartbeat schedule (ikigai_log::Heartbeat, off unless log.toml says heartbeat = true): tick i of a run is due 30 seconds after the schedule started plus 30 seconds per tick, and is written only inside its 5 seconds of grace; the log:HeartbeatSchedule line written when the schedule starts records those two numbers. A missed tick is skipped, never backfilled, so a gap says no heartbeat was recorded for an expected tick; it cannot say whether the host, the writer or the clock failed. The schedule runs on a monotonic clock that stops while the machine sleeps, so sleep leaves no gap in the tick count: a reader must compare the written times as well, and consecutive ticks more than 35 seconds apart mean the schedule was not running between them. Always-land, the same threshold as log:ProcessStart, so a quiet level cannot open a gap a verifier would read as an outage. Its subject column is the effective instance." .
+
+log:tick a rdf:Property ;
+    log:keyName "tick" ;
+    rdfs:domain log:Heartbeat ;
+    rdfs:range xsd:integer ;
+    rdfs:label "tick" ;
+    rdfs:comment "Which tick of this run's schedule a log:Heartbeat fills, counting from 0 at the first due time. The run is bounded by log:ProcessStart, because a restart starts a new schedule." .
+
+log:HeartbeatSchedule a rdfs:Class ;
+    rdfs:subClassOf log:Entry ;
+    log:minLevel log:always ;
+    log:subjectPredicate prov:wasAssociatedWith ;
+    rdfs:label "HeartbeatSchedule" ;
+    rdfs:comment "The expected interval, recorded apart from the pulses (docs/design/time-series-sources.md, section 4): written once when a host starts its opt-in heartbeat schedule, after log:ProcessStart, naming the period and the grace in milliseconds, with the effective instance as its subject and the pid= of the run it belongs to. It is what lets a silent run still be queried: an hour with the heartbeat on and no log:Heartbeat has this line before it, and an hour with the heartbeat off has none. Always-land, like the pulses. A restart writes a new one, because a restart starts a new schedule." .
+
+log:heartbeatPeriodMillis a rdf:Property ;
+    log:keyName "period-ms" ;
+    rdfs:domain log:HeartbeatSchedule ;
+    rdfs:range xsd:integer ;
+    rdfs:label "heartbeatPeriodMillis" ;
+    rdfs:comment "Milliseconds between the due times of two ticks of the schedule, and from its start to tick 0: 30000." .
+
+log:heartbeatGraceMillis a rdf:Property ;
+    log:keyName "grace-ms" ;
+    rdfs:domain log:HeartbeatSchedule ;
+    rdfs:range xsd:integer ;
+    rdfs:label "heartbeatGraceMillis" ;
+    rdfs:comment "Milliseconds after a tick's due time in which its log:Heartbeat is still written: 5000. A later pulse is not written at all." .
+
 log:ConfigChange a rdfs:Class ;
     rdfs:subClassOf log:Entry ;
     log:minLevel log:always ;
@@ -899,6 +934,12 @@ log:instance a rdf:Property ;
     rdfs:range log:Instance ;
     rdfs:label "instance" .
 
+log:heartbeat a rdf:Property ;
+    rdfs:domain log:Config ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "heartbeat" ;
+    rdfs:comment "Whether the host runs the opt-in log:Heartbeat schedule: one pulse every 30 seconds with 5 seconds of grace. False unless a layer says `heartbeat = true`, because even a heartbeat reveals operating hours." .
+
 log:configLayer a rdf:Property ;
     log:keyName "file" ;
     rdfs:range xsd:string ;
@@ -983,7 +1024,7 @@ log:effective a rdf:Property ;
     rdfs:domain log:ConfigChange ;
     rdfs:range xsd:string ;
     rdfs:label "effective" ;
-    rdfs:comment "When the change takes hold, and never inside a segment. `next-segment` for a segment's own properties (the level and the seal and rotation cadences), because a segment has exactly one level and one cadence for its whole life; `next-process-start` for where the log is written and under what name (destination, directory, instance), because a rotation stays with its writer and its instance lock; `this-segment` on the log:LevelChange a writer lands when it opens at a level its predecessor did not run at, recording the change where it took effect. Written on the entry rather than left implicit so that a reader of the line alone, grepped out of its file, still knows the change did not apply to the entries around it." .
+    rdfs:comment "When the change takes hold, and never inside a segment. `next-segment` for a segment's own properties (the level and the seal and rotation cadences), because a segment has exactly one level and one cadence for its whole life; `next-process-start` for where the log is written and under what name (destination, directory, instance), because a rotation stays with its writer and its instance lock, and for heartbeat, because the schedule reads it once when the host starts it; `this-segment` on the log:LevelChange a writer lands when it opens at a level its predecessor did not run at, recording the change where it took effect. Written on the entry rather than left implicit so that a reader of the line alone, grepped out of its file, still knows the change did not apply to the entries around it." .
 
 log:count a rdf:Property ;
     log:keyName "count" ;

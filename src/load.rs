@@ -149,6 +149,9 @@ pub fn write_layer(path: &Path, change: &Patch) -> Result<Patch, ConfigError> {
     if let Some(instance) = &change.instance {
         merged.instance = Some(instance.clone());
     }
+    if let Some(heartbeat) = change.heartbeat {
+        merged.heartbeat = Some(heartbeat);
+    }
     // Key-wise inside the tables too, on the same rule as everything above it:
     // a write that states one bound must not erase the neighbour already in the
     // file. Merging table-wise here would silently drop the operator's other

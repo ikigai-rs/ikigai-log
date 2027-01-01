@@ -13,6 +13,7 @@
 //! destination = "file"       # off | console | file
 //! directory   = "/var/log/ikigai"   # segments land here (file destination only)
 //! instance    = "bug:serve"  # the attribution key; urn:ikigai:instance:{name}
+//! heartbeat   = true         # opt-in: a log:Heartbeat every 30 s, 5 s grace
 //!
 //! [seal]                     # when a #seal line is written
 //! every_entries = 1000
@@ -362,6 +363,11 @@ pub struct LogConfig {
     /// When a closed segment is retired, and where it goes. Read at each
     /// rotation and process start. See [`crate::retention`].
     pub retention: crate::retention::RetentionPolicy,
+    /// Whether the host runs the opt-in heartbeat schedule
+    /// ([`crate::Heartbeat`]): a `log:Heartbeat` every 30 seconds with 5
+    /// seconds of grace. **Off by default**: a heartbeat reveals operating
+    /// hours, so a host publishes them only when its operator says so.
+    pub heartbeat: bool,
     /// The files that contributed, lowest precedence first — provenance, not
     /// configuration. Skipped in the TOML face so that face round-trips as a
     /// config file; present in the graph face, where it answers "why is the
@@ -388,6 +394,7 @@ impl Default for LogConfig {
             seals: SealPolicy::default(),
             rotation: RotationPolicy::default(),
             retention: crate::retention::RetentionPolicy::default(),
+            heartbeat: false,
             layers: Vec::new(),
         }
     }
@@ -540,6 +547,9 @@ impl LogConfig {
         if let Some(instance) = &patch.instance {
             self.instance = instance_iri(instance);
         }
+        if let Some(heartbeat) = patch.heartbeat {
+            self.heartbeat = heartbeat;
+        }
         // Key-wise INSIDE the table too, not table-wise. A layer that states
         // only `[seal] every_millis` must not silently reset `every_entries` to
         // the default — which is precisely the "last file wins" bug the outer
@@ -606,6 +616,7 @@ impl LogConfig {
             "instance = {}\n",
             toml_string(self.instance_name())
         ));
+        out.push_str(&format!("heartbeat = {}\n", self.heartbeat));
         // The tables come last and the scalars first — in TOML a bare key after
         // a table header belongs to that table, so this ordering is what makes
         // the face round-trip rather than a matter of taste.
@@ -673,6 +684,15 @@ impl LogConfig {
             );
         }
         say(&config, "instance", resource(&self.instance));
+        say(
+            &config,
+            "heartbeat",
+            Literal::new_typed_literal(
+                self.heartbeat.to_string(),
+                NamedNode::new_unchecked(XSD_BOOLEAN),
+            )
+            .into(),
+        );
         if let Some(seal) = &seal {
             say(&config, "sealCadence", seal.clone().into());
         }
@@ -779,6 +799,7 @@ impl LogConfig {
 }
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 const PROV_WAS_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
 
@@ -829,6 +850,8 @@ pub struct Patch {
     pub directory: Option<String>,
     /// The instance name this layer states.
     pub instance: Option<String>,
+    /// Whether this layer turns the host heartbeat on (`true`) or off.
+    pub heartbeat: Option<bool>,
     /// The `[seal]` cadence this layer states, key-wise within the table.
     pub seal: Option<SealPatch>,
     /// The `[rotation]` cadence this layer states, key-wise within the table.
@@ -938,6 +961,9 @@ impl Patch {
         if let Some(instance) = &self.instance {
             out.push_str(&format!("instance = {}\n", toml_string(instance)));
         }
+        if let Some(heartbeat) = self.heartbeat {
+            out.push_str(&format!("heartbeat = {heartbeat}\n"));
+        }
         // Tables after scalars — see `LogConfig::to_toml`. A table this layer
         // does not state is omitted entirely rather than written empty: an
         // empty `[seal]` and an absent one mean the same thing to the merge,
@@ -980,6 +1006,7 @@ impl Patch {
             && self.destination.is_none()
             && self.directory.is_none()
             && self.instance.is_none()
+            && self.heartbeat.is_none()
             && self
                 .seal
                 .as_ref()
