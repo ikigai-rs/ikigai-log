@@ -848,6 +848,57 @@ discloses nothing new.
 * `log:Access` sits at `info`: it lands at the default level and an operator
   can turn it off by setting the dial to `warn` or `error`.
 
+### Door spans over OTLP: the `otlp` feature
+
+An operator whose tools send OpenTelemetry spans can see each door request as a server span
+inside the caller's trace. The span is a reader of the door line: `ikigai_log::otlp::span_for`
+renders one `log:Access` entry, and `DoorSpans` hands it to `opentelemetry_sdk`'s
+`BatchSpanProcessor`, which sends `http/protobuf` batches with `opentelemetry-otlp` on its own
+thread (ledger #5117, door tracing step 3).
+
+```toml
+ikigai-log = { version = "0.16", features = ["otlp"] }
+```
+
+- **Off by default, twice.** Without the feature, no new dependency (the feature and its
+  crates are `cfg(not(target_family = "wasm"))`, so requesting it on wasm adds nothing). With
+  it, `DoorSpans::start` returns `None` until the host names an endpoint: no processor, no
+  thread, no queue.
+- **The host configures it, from its own keys.** `TraceConfig` holds the endpoint (an
+  `http://` address the operator configures, sent to exactly as given), the protocol
+  (`http/protobuf`; `grpc` is refused in words), the share of new roots, the queue size, the
+  principal flag, `service.name` and `service.version`, and the subject fold. `log.toml` has no
+  trace keys, and no `OTEL_*` variable is read: the tests set every `OTEL_BSP_*` and
+  `OTEL_EXPORTER_OTLP_*` variable and nothing changes.
+- **A span only from the caller's columns.** There is a span only when the line has
+  `trace-id=`; its ids are `trace-id=`, `trace-span=` and `trace-parent=` as written. Core's
+  `span=` and `parent=` are never read. Sampling is `ParentBased(TraceIdRatioBased(roots))`, with
+  the caller's sampled flag, which the line does not carry, passed to `DoorSpans::record`.
+
+**What leaves the host in a span**, and nothing else: the three ids; the start (the line's time)
+and end (plus `dur=`); the name `{door} {verb}`; the status (`ERROR` only for an outcome the
+server caused); `rpc.system.name` = `ikigai`; `rpc.method` from `verb=`; `ikigai.door` from
+`door=` (and `network.protocol.name` = `http` on the `http` or `web` door); `ikigai.resource`,
+the subject as the host's fold leaves it (by default a `urn:` and its first segment, an address's
+host and port, or the scheme alone); `ikigai.outcome`
+from `outcome=` (and `error.type` when it is not `ok`); `ikigai.wait_ms`, `ikigai.eval_ms` and
+`ikigai.budget_ms` from `wait=`, `eval=` and `budget=` when the line has them (`eval=` is never
+derived); `ikigai.response.bytes` from `bytes=` (and `http.response.body.size` on the HTTP door);
+and the resource's `service.name` and `service.version`. **The caller's name is not sent** unless
+the host sets `TraceConfig::principal`, and then as `enduser.id`. Never sent: `q=`, `needs=`,
+`grant=`, `session=`, `credential=`, the full subject, any address, and the caller's
+`tracestate`. The HTTP client passes only `content-type` and `content-encoding` headers.
+
+**Spans go to the configured address only.** A redirect is not followed (its spans count as
+failed), and `HTTP_PROXY` and the other proxy variables are not read.
+
+**A stopped collector never slows a request.** `record` is a non-blocking hand-off to a bounded
+queue; a full queue drops the new span. `DoorSpans::counts` says how many spans were handed over,
+sent and failed, and `ExportCounts::unaccounted` is those that never reached the exporter (queue
+drops, plus at most the queue still waiting), because the SDK's own drop count is private.
+
+The new crates need Rust 1.88 at most, below this crate's 1.89.
+
 ### One tool-call line: an agent's trail
 
 A host that observes an agent's tool calls (a Claude hook, a worker loop) writes

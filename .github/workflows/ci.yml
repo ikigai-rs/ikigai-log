@@ -10,3 +10,7 @@ jobs:
     uses: ikigai-rs/.github/.github/workflows/rust.yml@main
     with:
       wasm-lib: true
+      # The optional OpenTelemetry exporter: its tests have `required-features`, so without this
+      # line nothing builds or runs them (ledger #5117).
+      features: otlp
+      wasm-features: otlp

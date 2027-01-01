@@ -169,6 +169,8 @@ mod graph_stream;
 mod line;
 #[cfg(not(target_family = "wasm"))]
 pub mod load;
+#[cfg(all(feature = "otlp", not(target_family = "wasm")))]
+pub mod otlp;
 pub mod retention;
 #[cfg(not(target_family = "wasm"))]
 mod segment_body;

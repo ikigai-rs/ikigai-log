@@ -72,8 +72,46 @@ getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 same-file = "1" # file identity across appends, including on Windows
 
+# The `otlp` feature (ledger #5117, door tracing step 3): door spans to an operator's
+# OpenTelemetry collector. Native only, so the wasm face is unchanged with the feature
+# requested, and optional, so a host that does not ask for it gets none of these. The ikigai
+# code is only the line-to-span rendering and a counting exporter wrapper; the queue, the
+# batching, the samplers, the OTLP encoding and its retry are the upstream crates'. 0.33 is
+# the release whose `opentelemetry-semantic-conventions` generates semconv 1.42.0, the one the
+# design note maps to. Their own minimum Rust is 1.75, below this crate's 1.89.
+opentelemetry = { version = "0.33.1", optional = true, default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", optional = true, default-features = false, features = ["trace"] }
+# `gzip-http` so compression is set in code: left unset, the exporter would read
+# `OTEL_EXPORTER_OTLP_COMPRESSION`.
+opentelemetry-otlp = { version = "0.33.1", optional = true, default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "gzip-http"] }
+opentelemetry-semantic-conventions = { version = "0.33.1", optional = true, features = ["semconv_experimental"] }
+# The HTTP client the exporter sends through, wrapped so that only the headers this crate
+# names leave the host: the exporter adds any `OTEL_EXPORTER_OTLP_HEADERS` it finds. The same
+# versions `opentelemetry-otlp` already pulls, so these add no crate to its tree.
+opentelemetry-http = { version = "0.33.1", optional = true, default-features = false, features = ["reqwest-blocking"] }
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["blocking"] }
+http = { version = "1", optional = true }
+bytes = { version = "1", optional = true }
+
+[features]
+# Door spans over OTLP `http/protobuf`: `ikigai_log::otlp`. Off by default. Requested on a
+# wasm target it builds and adds nothing.
+otlp = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-semantic-conventions",
+    "dep:opentelemetry-http",
+    "dep:reqwest",
+    "dep:http",
+    "dep:bytes",
+]
+
 [dev-dependencies]
 futures = "0.3" # block_on, for the endpoint tests
+# The `otlp` tests gunzip what the exporter sent to their own 127.0.0.1 collector. The same
+# flate2 the exporter compresses with.
+flate2 = "1"
 
 # The end-to-end test that the named-graph story is real rather than assumed: a
 # segment resolved through the kernel and handed to `urn:sparql:select` as
@@ -102,3 +140,17 @@ ikigai-store = "0.7.1"
 # the other way round: what the previous release wrote must still verify and lift here.
 # Dev-only, and a registry version: never a path or a git dependency.
 ikigai-log-prev = { package = "ikigai-log", version = "=0.15.1" }
+
+# The exporter's tests need the feature, and one binary each where a test reads process-wide
+# state (its threads, its environment).
+[[test]]
+name = "otlp"
+required-features = ["otlp"]
+
+[[test]]
+name = "otlp_off"
+required-features = ["otlp"]
+
+[[test]]
+name = "otlp_env"
+required-features = ["otlp"]
