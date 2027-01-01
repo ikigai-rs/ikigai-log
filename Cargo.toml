@@ -56,12 +56,21 @@ ikigai-sign = "0.7.0"
 # leaving to chance: the two must agree on what `sha256:` means.
 sha2 = "0.10"
 
+# The `tss` feature (off by default): CSV and embedded-JSON reading for the time series
+# snapshot transreptor in `src/tss.rs`. A host that does not turn it on gets neither crate.
+# csv is BurntSushi's RFC 4180 reader (MIT OR Unlicense; 1.4.0 is its latest release).
+csv = { version = "1.4", optional = true }
+serde_json = { version = "1", optional = true }
+
 # oxrdf/oxrdfio pull getrandom 0.3, which refuses to compile for
 # wasm32-unknown-unknown until a backend is named — and the browser destination
 # writes these same lines through `console.log`, so the wasm build is real. The
 # feature alone suffices with getrandom 0.3.4 (older versions also wanted a
 # `getrandom_backend` rustflag, hence the `.cargo/config.toml` some sibling
 # crates still carry). Unused at runtime: nothing here generates randomness.
+[features]
+tss = ["dep:csv", "dep:serde_json"]
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 # oxrdf 0.3.6 and later pull rand 0.10, which pulls getrandom 0.4: a second copy that

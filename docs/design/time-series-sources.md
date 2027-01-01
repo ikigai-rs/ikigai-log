@@ -289,10 +289,17 @@ that wider language. The profile here rejects unsupported input explicitly.
 The [rename](https://github.com/KNowledgeOnWebScale/rdf-tss/commit/ea5eb59ceb60a1a043d240c3eec280daf6697bdb),
 [mutability change](https://github.com/KNowledgeOnWebScale/rdf-tss/commit/d5bb0d7ce41a92241f36fd9a8c589ffa17112454)
 and [value and context change](https://github.com/KNowledgeOnWebScale/rdf-tss/commit/b9f98136ffee6afb017b56c53d411d68544371ef)
-make namespace matching alone unsafe. At implementation, vendor the CC0
+make namespace matching alone unsafe. Pin the
 [2026-11-30 source and vocabulary](https://github.com/KNowledgeOnWebScale/rdf-tss/tree/82fcaf73473c0eaf257680cd3586ee5611e7f834)
-(`spec.bs` and `tss.ttl`) with license, URL, date, full commit and SHA-256
-digests. Version the local profile in the catalog and snapshot. Never fetch a living
+by commit and digest; copy nothing from them. The pin is the repository
+`https://github.com/KNowledgeOnWebScale/rdf-tss`, the full commit
+`82fcaf73473c0eaf257680cd3586ee5611e7f834`, and the SHA-256 of each file at it:
+`tss.ttl` `df200090c259a426d61dc07eaa2fe6d85ad09a8211b0d9165d33a57e3057f5d9`
+(licensed CC BY 4.0) and `spec.bs`
+`696aa0947f4c2c5b6b480fe78b1e9f2ab860ba6a16be2e08b4922e05b35439f6` (it states no
+license). Earlier drafts of this note called them CC0; they are not. The code
+keeps the same pin in one place (`ikigai_log::tss::pin`) and keeps only the IRIs
+of the terms it uses. Version the local profile in the catalog and snapshot. Never fetch a living
 draft during a build. On change, diff terms and rules, replay positive and
 negative fixtures, review compatibility and bump the profile before writing
 new sources. Keep old readers for retained snapshots. Reject unknown versions
