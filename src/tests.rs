@@ -3461,6 +3461,82 @@ fn a_rotation_policy_rolls_the_segment_over_without_being_asked() {
 }
 
 #[test]
+fn verify_identifies_this_process_open_segment() {
+    let dir = Scratch::new("verify-open-ending");
+    let handle = chained_handle(dir.path(), "bug:open", "info", 1_700_000_000_000);
+    let (segment, _) = handle.open_segment().expect("open");
+    let kernel = kernel(handle);
+    let body = text_of(&source(&kernel, VERIFY_IRI, &[]));
+    assert!(body.contains(&format!("segment {segment} OK")), "{body}");
+    assert!(
+        body.contains("noted is open: this process is writing it"),
+        "{body}"
+    );
+    assert!(body.contains("verified 1 segment(s), 0 broken"), "{body}");
+}
+
+#[test]
+fn verify_without_writer_reports_uncertain_end() {
+    let (mut writer, captured) = writer_at("info");
+    writer.write(message(1, "still here")).expect("writes");
+    let report = verify_segment(&captured.text(), Vocabulary::builtin(), None);
+    let text = report.render_findings();
+    assert!(
+        text.contains("not an orderly stop or a rotation: its process died or is still writing"),
+        "{text}"
+    );
+    assert!(report.ok());
+}
+
+#[test]
+fn verify_reports_crash_when_successor_names_unmarked_head() {
+    let dir = Scratch::new("verify-crash-successor");
+    let handle = chained_handle(dir.path(), "bug:crash", "info", 1_700_000_000_000);
+    let (first, _) = handle.open_segment().expect("open");
+    handle
+        .write(message(1_700_000_001_000, "last"))
+        .expect("writes");
+    let first_text = std::fs::read_to_string(path_of(dir.path(), &first)).unwrap();
+    let first_report = verify_segment(&first_text, Vocabulary::builtin(), None);
+    let (mut header, _) = Header::parse(&first_text).unwrap();
+    header.name = "urn:log:bug:crash:2023-11-14T22-13-22Z".into();
+    header.prev = Prev::Seal(first_report.head.clone());
+    let successor = header.render().unwrap();
+    std::fs::write(dir.path().join("successor.log"), &successor).unwrap();
+    let report = verify_chain(
+        &[
+            (first.clone(), first_text),
+            (header.name.clone(), successor),
+        ],
+        Vocabulary::builtin(),
+    );
+    let finding = report.segments[0].render_findings();
+    assert!(
+        finding.contains("not an orderly stop or a rotation: the process died"),
+        "{finding}"
+    );
+    assert!(report.ok(), "{}", report.render());
+    // A separate verifier has no handle on the first segment's writer.
+    let other = Arc::new(LogHandle::new(
+        Some(dir.path().to_path_buf()),
+        None,
+        LogConfig::default()
+            .with_destination(Destination::File)
+            .with_directory(dir.path()),
+    ));
+    let kernel = kernel(other);
+    let targeted = text_of(&source(&kernel, VERIFY_IRI, &[("segment", &first)]));
+    assert!(
+        targeted.contains("not an orderly stop or a rotation: the process died"),
+        "{targeted}"
+    );
+    assert!(
+        targeted.contains("verified 1 segment(s), 0 broken"),
+        "{targeted}"
+    );
+}
+
+#[test]
 fn verify_binds_above_the_template_and_reports_through_the_kernel() {
     // ★ `urn:log:{segment}` is a template that matches EVERY urn:log: IRI. Bound
     // below it, `urn:log:verify` resolves as a segment named `verify` and the

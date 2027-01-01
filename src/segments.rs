@@ -1120,7 +1120,21 @@ impl Endpoint for VerifyEndpoint {
             chains += 1;
             body.push_str(&walk.render());
         }
+        let open_segment = self.handle.open_segment().map(|(name, _)| name);
         for mut walk in walks {
+            for segment in &mut walk.segments {
+                if open_segment.as_deref() == Some(segment.name.as_str()) {
+                    for finding in &mut segment.findings {
+                        if matches!(
+                            finding,
+                            crate::chain::Finding::UnmarkedEnd { .. }
+                                | crate::chain::Finding::CrashedEnd { .. }
+                        ) {
+                            *finding = crate::chain::Finding::OpenEnd;
+                        }
+                    }
+                }
+            }
             chains += 1;
             if !expected.is_empty() {
                 walk.check_expected(&expected);
@@ -1906,6 +1920,11 @@ fn one_segment_in(
     {
         crate::chain::check_link(&mut report, (&previous.name, &previous.head));
         crate::chain::link_adjacent(&mut previous, &mut report);
+    }
+    if order.get(at + 1).is_some_and(
+        |&index| matches!(&chain[index].0.prev, Prev::Seal(hash) if hash == &report.head),
+    ) {
+        crate::chain::mark_crashed_end(&mut report);
     }
     let next = order.get(at + 1).map(|&index| chain[index].0.name.as_str());
     if !walked.incomplete {

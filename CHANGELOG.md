@@ -27,6 +27,10 @@ with the first release that changes a public name.
 
 ### Changed
 
+- Verify distinguishes this process's open segment from an unmarked segment whose writer
+  is unknown, and reports a crash when a successor links to its head (ledger #5378).
+  Verdicts and counts are unchanged.
+
 - Retention recovery (ledger #4816) finds a segment's last stated seal by scanning backward,
   even when a long unsealed tail puts it more than 16 MiB from the end. Failures to seal a
   tombstone or append a record now name the segment, failed step and progress.
