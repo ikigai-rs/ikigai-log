@@ -147,8 +147,27 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl Refusal {
+    /// Every character a log line never carries raw (control characters, the line and
+    /// paragraph separators, the bidirectional formatting characters) is escaped as the line
+    /// writes it, so a refusal is one printable line whatever the input held.
+    fn new(sentence: String) -> Refusal {
+        Refusal(crate::line::shown(&sentence).to_string())
+    }
+}
+
+/// Input quoted in a refusal: at most 80 characters, then `… (cut)`, so the omission is said
+/// in words. Escaping happens on the whole sentence, one character at a time.
+fn cut(text: impl fmt::Display) -> String {
+    let text = text.to_string();
+    match text.char_indices().nth(80) {
+        Some((at, _)) => format!("{}… (cut)", &text[..at]),
+        None => text,
+    }
+}
+
 fn refuse<T>(sentence: String) -> Result<T, Refusal> {
-    Err(Refusal(sentence))
+    Err(Refusal::new(sentence))
 }
 
 /// One named reading.
@@ -263,7 +282,8 @@ fn name_rows(meta: &Metadata, rows: Vec<RawRow>) -> Result<Vec<Reading>, Refusal
             ));
         };
         let instant = canonical_utc(&time).map_err(|why| {
-            Refusal(format!(
+            let time = cut(&time);
+            Refusal::new(format!(
                 "{} has a malformed time \"{time}\" in column \"{}\": {why}.",
                 row.label, meta.time.column
             ))
@@ -283,7 +303,8 @@ fn name_rows(meta: &Metadata, rows: Vec<RawRow>) -> Result<Vec<Reading>, Refusal
         for (field, cell) in meta.values.iter().zip(row.cells) {
             let Some(value) = cell else { continue };
             check_value(&value, &field.datatype).map_err(|why| {
-                Refusal(format!(
+                let value = cut(&value);
+                Refusal::new(format!(
                     "{} has \"{value}\" in column \"{}\", which is not {why}; write it in that form or leave the cell empty.",
                     row.label, field.column
                 ))
@@ -336,11 +357,13 @@ fn finish(meta: &Metadata, name: String, mut readings: Vec<Reading>) -> Snapshot
 fn check_iri(what: &str, iri: &str) -> Result<(), Refusal> {
     if iri.is_empty() || iri.starts_with("_:") {
         let shown = if iri.is_empty() { "(empty)" } else { iri };
+        let shown = cut(shown);
         return refuse(format!(
             "The {what} is an unnamed (blank) node {shown}; name it with an absolute IRI, because this profile mints point names from named nodes."
         ));
     }
     if oxrdf::NamedNode::new(iri).is_err() || iri.contains(char::is_whitespace) {
+        let iri = cut(iri);
         return refuse(format!(
             "The {what} \"{iri}\" is not an absolute IRI; name it with one."
         ));
@@ -355,6 +378,7 @@ fn check_column(column: &str) -> Result<(), Refusal> {
     if ok {
         Ok(())
     } else {
+        let column = cut(column);
         refuse(format!(
             "The column name \"{column}\" is not a lowercase name ([a-z][a-z0-9_]*); rename the column."
         ))
@@ -367,7 +391,7 @@ fn check_metadata(meta: &Metadata) -> Result<(), Refusal> {
     if meta.profile != PROFILE_VERSION {
         return refuse(format!(
             "Profile version \"{}\" is unknown; this build reads only version \"{PROFILE_VERSION}\", so export the source again under that version or use a reader that knows the other.",
-            meta.profile
+            cut(&meta.profile)
         ));
     }
     check_iri("source node", &meta.source)?;
@@ -654,7 +678,8 @@ fn read_csv(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
     let mut out = Vec::new();
     loop {
         let more = reader.read_byte_record(&mut record).map_err(|e| {
-            Refusal(format!(
+            let e = cut(&e);
+            Refusal::new(format!(
                 "The CSV could not be read near byte {start}: {e}; write it as RFC 4180 CSV."
             ))
         })?;
@@ -668,7 +693,7 @@ fn read_csv(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
         start = end;
         let cell = |i: usize| -> Result<String, Refusal> {
             String::from_utf8(record[i].to_vec()).map_err(|_| {
-                Refusal(format!(
+                Refusal::new(format!(
                     "{label} is not UTF-8 in cell {}; write the file as UTF-8.",
                     i + 1
                 ))
@@ -689,12 +714,14 @@ fn read_csv(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
                     time = Some(i);
                 } else if let Some(v) = meta.values.iter().position(|f| f.column == name) {
                     if map[v].is_some() {
+                        let name = cut(&name);
                         return refuse(format!(
                             "The CSV header names column \"{name}\" twice; name it once."
                         ));
                     }
                     map[v] = Some(i);
                 } else {
+                    let name = cut(&name);
                     return refuse(format!(
                         "The CSV header names column \"{name}\", which no field of the source describes; describe it or remove the column."
                     ));
@@ -814,7 +841,8 @@ fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
     }
     let parsed: Vec<serde_json::Map<String, Value>> =
         serde_json::from_slice(rows).map_err(|e| {
-            Refusal(format!(
+            let e = cut(&e);
+            Refusal::new(format!(
                 "The JSON rows are not one array of row objects ({e}); write them as one."
             ))
         })?;
@@ -829,9 +857,10 @@ fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
                 Value::String(s) if s.is_empty() => None,
                 Value::String(s) => Some(s),
                 _ => {
+                    let key = cut(&key);
                     return refuse(format!(
                         "{label} has a value under key \"{key}\" that is not a JSON string; write it as a string holding its lexical form."
-                    ))
+                    ));
                 }
             };
             if key == meta.time.column {
@@ -839,6 +868,7 @@ fn read_json(meta: &Metadata, rows: &[u8]) -> Result<Vec<RawRow>, Refusal> {
             } else if let Some(v) = meta.values.iter().position(|f| f.column == key) {
                 cells[v] = text;
             } else {
+                let key = cut(&key);
                 return refuse(format!(
                     "{label} has key \"{key}\", which no field of the source describes; describe it or remove the key."
                 ));
@@ -875,21 +905,26 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
     let mut points: BTreeMap<String, RdfPoint> = BTreeMap::new();
     for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(rows) {
         let quad = quad.map_err(|e| {
-            Refusal(format!(
+            let e = cut(&e);
+            Refusal::new(format!(
                 "The embedded RDF is not complete Turtle ({e}); write whole statements."
             ))
         })?;
         let subject = match &quad.subject {
             NamedOrBlankNode::NamedNode(n) => n.as_str().to_owned(),
             other => {
+                let other = cut(other);
                 return refuse(format!(
                     "The RDF node {other} is an unnamed (blank) node; name every point and metadata node with an IRI."
-                ))
+                ));
             }
         };
         let predicate = quad.predicate.as_str();
         let object = &quad.object;
         if let Term::BlankNode(b) = object {
+            let subject = cut(&subject);
+            let predicate = cut(predicate);
+            let b = cut(b);
             return refuse(format!(
                 "The object of <{subject}> <{predicate}> is an unnamed (blank) node {b}; name it with an IRI."
             ));
@@ -899,17 +934,20 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
                 points.entry(p.as_str().to_owned()).or_default().linked = true;
             }
             (TSS_HAS_POINT, _) => {
+                let subject = cut(&subject);
                 return refuse(format!(
                     "<{subject}> links a point with tss:hasPoint but is not the source <{}>; keep one source per snapshot.",
                     meta.source
-                ))
+                ));
             }
             (RDF_TYPE, Term::NamedNode(t)) if t.as_str() == TSS_POINT => {
                 points.entry(subject).or_default();
             }
-            (TSS_FIELD, Term::NamedNode(f)) => {
-                points.entry(subject).or_default().field.push(f.as_str().to_owned())
-            }
+            (TSS_FIELD, Term::NamedNode(f)) => points
+                .entry(subject)
+                .or_default()
+                .field
+                .push(f.as_str().to_owned()),
             (TSS_TIME, Term::Literal(l)) => points
                 .entry(subject)
                 .or_default()
@@ -921,9 +959,11 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
                 .value
                 .push((l.value().to_owned(), l.datatype().as_str().to_owned())),
             _ => {
+                let subject = cut(&subject);
+                let predicate = cut(predicate);
                 return refuse(format!(
                     "<{subject}> states <{predicate}>, which an embedded point of this profile does not; keep only tss:hasPoint, tss:field, tss:time and tss:value."
-                ))
+                ));
             }
         }
     }
@@ -932,7 +972,7 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
     let mut rows_by_time: BTreeMap<String, RawRow> = BTreeMap::new();
     let mut named: Vec<(String, usize, String)> = Vec::new();
     for (iri, p) in points {
-        let label = format!("RDF point <{iri}>");
+        let label = format!("RDF point <{}>", cut(&iri));
         if !p.linked {
             return refuse(format!(
                 "{label} is not linked from the source with tss:hasPoint; link it or remove it."
@@ -953,11 +993,12 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
         let Some(v) = meta.values.iter().position(|f| f.iri == p.field[0]) else {
             return refuse(format!(
                 "{label} names field <{}>, which is not a value field of the source; name one of its value fields.",
-                p.field[0]
+                cut(&p.field[0])
             ));
         };
         let (time, time_type) = &p.time[0];
         if *time_type != meta.time.datatype {
+            let time_type = cut(time_type);
             return refuse(format!(
                 "{label} has a time of datatype <{time_type}>, not the time field's <{}>; write it with that datatype.",
                 meta.time.datatype
@@ -965,17 +1006,19 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
         }
         let (value, value_type) = &p.value[0];
         if *value_type != meta.values[v].datatype {
+            let value_type = cut(value_type);
             return refuse(format!(
                 "{label} has a value of datatype <{value_type}>, outside its field's declared <{}>; write it with that datatype.",
                 meta.values[v].datatype
             ));
         }
         let row = rows_by_time.entry(time.clone()).or_insert_with(|| RawRow {
-            label: format!("The RDF row at time \"{time}\""),
+            label: format!("The RDF row at time \"{}\"", cut(time)),
             time: Some(time.clone()),
             cells: vec![None; meta.values.len()],
         });
         if row.cells[v].is_some() {
+            let time = cut(time);
             return refuse(format!(
                 "{label} is a second point for field \"{}\" at time \"{time}\"; one source holds one reading per field and instant, so move one to a separate source.",
                 meta.values[v].column
@@ -992,6 +1035,7 @@ fn read_rdf(meta: &Metadata, rows: &[u8], name: String) -> Result<Snapshot, Refu
             .map(|r| r.point.as_str())
             .unwrap_or_default();
         if iri != expected {
+            let iri = cut(&iri);
             return refuse(format!(
                 "RDF point <{iri}> is not named as this profile names it; name it <{expected}>."
             ));

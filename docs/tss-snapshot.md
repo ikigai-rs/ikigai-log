@@ -115,3 +115,8 @@ a second row at one instant in one source, in any spelling; a missing or malform
 outside its field's datatype; an unknown profile version; an unnamed (blank) source, field or
 point; a CSV row with more cells (or fewer) than the header; rows that do not end at a complete
 row; a key or column no field describes; and each limit above.
+
+A refusal that quotes input shows at most 80 characters of each quote, then `… (cut)`, and
+escapes every control, line or paragraph separator and bidirectional formatting character as the
+log line does (`\n`, `\u{202e}`), so a refusal is one printable line that reads in its written
+order.

@@ -275,6 +275,25 @@ fn metadata_refusals() {
     assert!(refusal(&m, b"").contains("one variable {time}"));
 }
 
+#[test]
+fn refusals_escape_and_cut_quoted_input() {
+    let m = meta(42, Form::Rdf);
+    let head = "@prefix tss: <https://w3id.org/tss#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+    let rows = |time: &str| {
+        format!(
+            "{head}<urn:log:series:publisher:demo:id:42> tss:hasPoint <urn:x:p> .\n<urn:x:p> tss:field <urn:log:field:publisher:demo:source:42:name:dur> ; tss:time \"{time}\"^^xsd:dateTime ; tss:value \"1\"^^xsd:integer .\n"
+        )
+    };
+    // Turtle escapes: an escape character and a right-to-left override in the time.
+    let e = refusal(&m, rows("2026\\u001B[2J\\u202Ex").as_bytes());
+    assert!(e.contains(r"2026\u{1b}[2J\u{202e}x"), "{e}");
+    assert!(!e.chars().any(|c| c.is_control() || c == '\u{202e}'), "{e}");
+    let long = "9".repeat(500);
+    let e = refusal(&m, rows(&long).as_bytes());
+    assert!(e.contains(&format!("\"{}… (cut)\"", "9".repeat(80))), "{e}");
+    assert!(e.len() < 400, "{e}");
+}
+
 fn with_fields(n: usize, form: Form) -> Metadata {
     let mut m = meta(42, form);
     m.values = (0..n - 1)
