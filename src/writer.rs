@@ -109,13 +109,6 @@ pub enum WriteError {
         /// The name that was tried instead.
         tried: String,
     },
-    /// Two instance names would share a retention record file.
-    RetentionRecordCollision {
-        /// The instance requested.
-        name: String,
-        /// The existing instance whose record file has the same name.
-        other: String,
-    },
     /// A filesystem or stream failure.
     Io {
         /// What was being written, when it is a file.
@@ -149,9 +142,6 @@ impl std::fmt::Display for WriteError {
                 shown(name),
                 shown(tried)
             ),
-            WriteError::RetentionRecordCollision { name, other } => write!(f,
-                "instance {} shares a retention record file name with instance {}; choose a different instance name",
-                shown(name), shown(other)),
             WriteError::Io { path, message } => match path {
                 Some(path) => write!(f, "{}: {}", shown_path(path), shown(message)),
                 None => write!(f, "{}", shown(message)),
@@ -450,17 +440,6 @@ impl Writer {
             Some(held) => held,
             None => claim_instance(&directory, config.instance_name())?,
         };
-
-        match crate::retention::colliding_instance(&directory, &name) {
-            Ok(Some(other)) => return Err(WriteError::RetentionRecordCollision { name, other }),
-            Ok(None) => {}
-            Err(message) => {
-                return Err(WriteError::Io {
-                    path: Some(directory.clone()),
-                    message,
-                })
-            }
-        }
 
         // ★ The chain spans rotations AND restarts. Read before the new file is
         // created, so the tail found is genuinely a predecessor: a process that

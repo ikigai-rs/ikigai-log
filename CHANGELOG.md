@@ -29,13 +29,14 @@ with the first release that changes a public name.
 
 - Retention recovery (ledger #4816) finds a segment's last stated seal by scanning backward,
   even when a long unsealed tail puts it more than 16 MiB from the end. Failures to seal a
-  tombstone or append a record now name the segment, failed step and progress. A writer refuses
-  to open an instance whose file-name slug matches another instance's existing segment or
-  retention record; the error names both instances and asks for a different name. It also refuses
-  to open when a matching segment or record cannot be read to check for a collision.
-- **Upgrade:** segment and record formats and names are unchanged. Existing mixed records from
-  colliding instance names are not automatically separated; inspect those records and use distinct
-  instance names before resuming. No file is moved by this upgrade.
+  tombstone or append a record now name the segment, failed step and progress.
+  If two instances share a retention record file name, retention and recovery stop before
+  writing a record or moving a segment. An unreadable record also stops the pass. The log
+  keeps writing in both cases. Retention skips unreadable headers, which verify still reports.
+  Parse errors show up to 80 characters of escaped input and mark longer excerpts as cut.
+- **Upgrade:** segment and record names and formats are unchanged. No migration is needed.
+  If retention reports a shared record, inspect any mixed entries and choose instance names
+  that produce distinct file names before retrying retention. Existing records stay intact.
 
 - `urn:log:verify` separates could-not-check from tampering (ledger #4924). A segment file that
   could not be read (permission, a failed read, gone between listing and opening) was reported

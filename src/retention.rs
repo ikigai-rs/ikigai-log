@@ -72,6 +72,11 @@
 //! read line by line in one indexed pass; a line that cannot be read is
 //! skipped and counted, and verify says how many. It is never compacted.
 //!
+//! Before recovery or retirement, the pass checks readable headers and the
+//! record for another instance with the same record file name. A conflict
+//! or a record read failure stops the pass before any append or move. Verify
+//! reports files whose headers cannot be read.
+//!
 //! ## Never fatal
 //!
 //! Like rotation, a retention failure lands once as `log:Error` with
@@ -353,7 +358,7 @@ pub(crate) fn patch_toml(patch: &RetentionPatch) -> String {
 #[cfg(not(target_family = "wasm"))]
 pub use native::{check_config, record_path, RetiredSegment};
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use native::{colliding_instance, run, verify_notes, RetentionEndpoint};
+pub(crate) use native::{run, verify_notes, RetentionEndpoint};
 
 #[cfg(not(target_family = "wasm"))]
 mod native {
@@ -475,55 +480,20 @@ mod native {
         directory.join(format!("{}.{RECORD_EXTENSION}", slug(name)))
     }
 
-    /// Find an existing chain or record that would share this instance's record path.
-    pub(crate) fn colliding_instance(
-        directory: &Path,
-        instance: &str,
-    ) -> std::result::Result<Option<String>, String> {
-        let name = crate::writer::instance_name_of(instance);
-        let folded = slug(name);
-        let entries = std::fs::read_dir(directory).map_err(|e| e.to_string())?;
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            let Some(file) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Some(stamp) = file.strip_prefix(&format!("{folded}-")) else {
-                continue;
-            };
-            // Only a file with this exact slug and a timestamp can collide;
-            // another slug that merely starts with ours is a different name.
-            if !file.ends_with(".log")
-                || stamp.len() < 5
-                || !stamp.as_bytes()[..4].iter().all(u8::is_ascii_digit)
-                || stamp.as_bytes()[4] != b'-'
-            {
-                continue;
-            }
-            let header = crate::segments::read_header(&path).map_err(|e| format!(
-                "cannot check whether segment {} shares the retention record file name: {e}; make it readable before opening this instance", shown_path(&path)))?;
-            let other = crate::writer::instance_name_of(&header.instance);
-            if other != name && slug(other) == folded {
-                return Ok(Some(other.to_string()));
-            }
+    /// Check both live headers and old record lines. The record may outlive
+    /// every segment of its original instance.
+    fn check_record_owner(
+        name: &str,
+        folded: &str,
+        other: &str,
+    ) -> std::result::Result<(), String> {
+        if other != name && slug(other) == folded {
+            return Err(format!(
+                "this run retired nothing because instances {} and {} share a retention record file name — choose a different instance name before retrying retention",
+                shown(name), shown(other)
+            ));
         }
-        let record = read_record(directory, instance);
-        if let Some(why) = record.unread {
-            return Err(why);
-        }
-        for retired in record.segments {
-            let Some((other, _stamp)) = retired
-                .segment
-                .strip_prefix("urn:log:")
-                .and_then(|s| s.rsplit_once(':'))
-            else {
-                continue;
-            };
-            if other != name && slug(other) == folded {
-                return Ok(Some(other.to_string()));
-            }
-        }
-        Ok(None)
+        Ok(())
     }
 
     /// The longest line read whole. A longer line is cut: only its first
@@ -880,28 +850,50 @@ mod native {
     /// compared as a number. A retired segment's content is checked against
     /// this order before it goes.
     fn list(directory: &Path, instance: &str) -> Vec<Listed> {
+        list_checked(directory, instance, |_| Ok(())).unwrap_or_default()
+    }
+
+    /// Check other instances during the same scan, before recovery or retirement.
+    /// A header we cannot read belongs to no known instance. Verify reports it.
+    fn list_checked(
+        directory: &Path,
+        instance: &str,
+        check_other: impl Fn(&str) -> std::result::Result<(), String>,
+    ) -> std::result::Result<Vec<Listed>, String> {
         count!(LISTINGS);
+        let failed = |e: std::io::Error| {
+            format!(
+                "this run retired nothing because it could not list {}: {e}",
+                shown_path(directory)
+            )
+        };
         // ambient: fs: lists the log's own segment directory for retention
         #[allow(clippy::disallowed_methods)]
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return Vec::new();
-        };
-        let mut found: Vec<Listed> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "log"))
-            .filter_map(|path| {
-                count!(HEADERS);
-                let header = crate::segments::read_header(&path).ok()?;
-                if header.instance != instance {
-                    return None;
-                }
-                // ambient: fs: the size of one of the log's own segment files
-                #[allow(clippy::disallowed_methods)]
-                let size = std::fs::metadata(&path).ok()?.len();
-                Some(Listed { header, path, size })
-            })
-            .collect();
+        let entries = std::fs::read_dir(directory).map_err(failed)?;
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(failed)?.path();
+            if !path.extension().is_some_and(|e| e == "log") {
+                continue;
+            }
+            count!(HEADERS);
+            let Ok(header) = crate::segments::read_header(&path) else {
+                continue;
+            };
+            if header.instance != instance {
+                check_other(crate::writer::instance_name_of(&header.instance))?;
+                continue;
+            }
+            // ambient: fs: the size of one of the log's own segment files
+            #[allow(clippy::disallowed_methods)]
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                found.push(Listed {
+                    header,
+                    path,
+                    size: metadata.len(),
+                });
+            }
+        }
         found.sort_by(|a, b| {
             (a.header.started.as_millis(), name_order(&a.header.name))
                 .cmp(&(b.header.started.as_millis(), name_order(&b.header.name)))
@@ -920,7 +912,7 @@ mod native {
             }
             start = end;
         }
-        found
+        Ok(found)
     }
 
     /// A segment name as a sort key: `…-n` after its base, `n` as a number,
@@ -1171,14 +1163,31 @@ mod native {
         let protected = writer.predecessor().map(|p| p.name.clone());
         let record = record_path(&directory, &instance);
         let mut moved = Vec::new();
-        let mut listed = list(&directory, &instance);
+        let name = crate::writer::instance_name_of(&instance);
+        let folded = slug(name);
+        let check_owner = |other: &str| check_record_owner(name, &folded, other);
+        let mut listed = list_checked(&directory, &instance, check_owner)?;
+        let mut recorded = read_record(&directory, &instance);
+        if let Some(why) = recorded.unread {
+            return Err(format!(
+                "this run retired nothing because the retention record could not be read: {why}"
+            ));
+        }
+        for retired in &recorded.segments {
+            if let Some((other, _stamp)) = retired
+                .segment
+                .strip_prefix("urn:log:")
+                .and_then(|s| s.rsplit_once(':'))
+            {
+                check_owner(other)?;
+            }
+        }
 
         if recover {
             // A segment is its name AND its final seal: a name the record
             // holds may have been taken again by a later segment (before the
             // send-back's point A), and that segment is not the retired one.
             // Never the open segment, nor the one it chains from.
-            let mut recorded = read_record(&directory, &instance);
             let movable = |l: &Listed| {
                 l.header.name != open && Some(l.header.name.as_str()) != protected.as_deref()
             };
@@ -1978,12 +1987,16 @@ mod native {
             let mut permissions = std::fs::metadata(path).unwrap().permissions();
             permissions.set_readonly(true);
             std::fs::set_permissions(path, permissions).unwrap();
+            // Root can append to a read-only file. In that case a missing
+            // parent lets the read see no record but prevents creating one.
+            #[cfg(unix)]
             if std::fs::OpenOptions::new().append(true).open(path).is_ok() {
                 std::fs::remove_file(path).unwrap();
-                std::fs::create_dir(path).unwrap();
+                std::os::unix::fs::symlink("missing/record", path).unwrap();
             }
             std::fs::OpenOptions::new()
                 .append(true)
+                .create(true)
                 .open(path)
                 .unwrap_err()
                 .to_string()

@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-log/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-log/security/advisories/new) |
-| Last reviewed | 2026-12-11 |
+| Last reviewed | 2027-01-01 |
 
 ## What it emits that people read
 
@@ -70,9 +70,11 @@ This is a library a host uses to write and read its log. People read its files w
   hole in the chain`. Verify says a damaged record in one sentence (`noted retention: the
   retention record for … is damaged: 1 line could not be read and was skipped, …`), and the
   preview says in one line when a held-back clock defers retention (`deferred: …`).
-- **Instance-name collision refusal** (`WriteError`): a writer that would share a retention
-  record file with another instance names both instances and asks for a different instance name.
-  If it cannot read a matching segment or the record to check, opening fails with the reason.
+- **Shared record errors** (`LogHandle::retention_error`) name both instances, say that
+  the pass retired nothing and ask for a different instance name. An unreadable record stops
+  the pass with the path and reason. Logging continues. Verify reports unreadable headers.
+- **Parse errors** show up to 80 characters of escaped input. Longer excerpts end with
+  `… (cut)` so the omission is stated in words. An escape is always shown in full.
 - **Other text answers**: `urn:log:write` answers the new entry's IRI, or says in words why
   nothing was written (`closed: no segment is open, …`, `filtered: … is below this segment's
   level …`); `urn:log:segments` lists
@@ -137,7 +139,8 @@ They do not establish usability, pronunciation, reading order in a host, or WCAG
 | Damaged-file report | Pass | `tests/audit_904.rs`: `r8_a_damaged_segment_in_the_directory_is_reported`, run by `cargo test` with the tools and date above. Checks a `segment … BROKEN` line for a damaged file, not its presentation by a host. |
 | Could-not-check apart from tampering in the verify report | Pass | `tests/could_not_check.rs`, run by `cargo test` on 2026-12-11 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4924 branch; CI repeats it. Checks that a digest mismatch says `BROKEN … the entries hash to`, that an unreadable segment, a failed read and the links through them say `UNCHECKED`/`unchecked` in words with the reason and never `BROKEN`, that the total says `could not be checked`, that an unreadable retention record is one `unchecked retention:` sentence, and that a deleted segment beside an unreadable directory, another instance's unreadable file or one stamped outside the gap still says `BROKEN`. The permission cases run on Unix as a non-root user only. Checks wording, not comprehension; no assistive technology. |
 | Retention sentences and `urn:log:retention` text | Pass | `tests/retention.rs`, run by `cargo test` on 2026-12-08 with Cargo 1.100.1 and rustc 1.100.1 on Linux, against the ledger #4812 branch; CI repeats it: checks the sentences' words for each case, that the verdict stays OK, and that the text answer is plain lines with no markup. Checks wording, not comprehension; no assistive technology. |
-| Retention failure and instance-name collision sentences | Pass | `cargo test --lib failure_names_the_segment_and_progress` pins the three retention errors, and `cargo test --test retention folded_instance` checks the collision refusal, run on 2027-01-01 with Cargo 1.100.1 and rustc 1.100.1 on Linux. These check text and outcomes, not comprehension or assistive technology. |
+| Retention errors and continued logging | Pass | `cargo test --all-targets` on 2027-01-01 with Cargo and rustc 1.100.1 on macOS. The three `failure_names_the_segment_and_progress` tests pin the failure sentences. The `folded_instance` and `unreadable_record_stops_retention_but_writing_continues` tests check the names, next action or read failure and continued writing. |
+| Bounded parse errors | Pass | The same run includes `tests/error_text.rs` (`parse_errors_cut_long_quotes_without_splitting_an_escape`) and `tests/retention.rs` (`damaged_header_error_is_short`). They check the cut marker, complete escapes and the length of the verify finding for 4,096 zero bytes. |
 | Automated accessibility checker | Blocked | No automated accessibility checker has been run on this output. No host page or browser checker is configured in this library repository; format tests do not substitute for one. |
 | Browser presentation, zoom, reflow and contrast | Blocked | No browser has been used to evaluate this output. This library emits text; a host presentation and browser session were not available for this review. |
 | Manual keyboard navigation | Blocked | No person has performed a keyboard pass on a host presenting this output; no interactive host session was available for this review. |
@@ -197,3 +200,4 @@ goes through [private vulnerability reporting](https://github.com/ikigai-rs/ikig
 | 2026-11-21 | The tool-call line, its error text and its test row are listed. |
 | 2026-12-11 | The verify report says `UNCHECKED`/`unchecked` for what could not be read, apart from `BROKEN`; its test row is listed. |
 | 2026-12-11 | A link reads `unchecked` only when an unreadable file could fill its gap; a deletion beside any other unreadable path still reads `BROKEN`. |
+| 2027-01-01 | Describe retention failures, continued logging and the cut marker in parse errors. |

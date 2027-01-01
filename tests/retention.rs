@@ -1041,37 +1041,12 @@ fn only_the_bounded_instance_in_a_shared_directory_retires() {
     assert_eq!(record_lines(dir.path()).len(), 4);
 }
 
-#[test]
-fn folded_instance_names_are_refused_before_records_can_collide() {
-    let dir = Scratch::new("folded-instances");
-    let archive = Scratch::new("folded-instances-archive");
-    let p = RetentionPolicy {
-        max_segments: Some(1),
-        ..policy(archive.path())
-    };
-    let cfg = LogConfig::default()
-        .with_instance("bug:a")
-        .with_destination(Destination::File)
-        .with_directory(dir.path())
-        .with_retention(p);
-    let first = Arc::new(LogHandle::new(None, None, cfg));
-    first.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
-    for i in 1..=3 {
-        first.rotate(at(T0 + i * 10_000)).unwrap();
-    }
-    first.close(at(T0 + 40_000)).unwrap();
-    let second = LogHandle::new(
-        None,
-        None,
-        LogConfig::default()
-            .with_instance("bug-a")
-            .with_destination(Destination::File)
-            .with_directory(dir.path()),
-    );
-    let error = second
-        .open(Vocabulary::shared_builtin(), at(T0 + 100_000))
-        .unwrap_err()
-        .to_string();
+fn folded_log(dir: &Path, name: &str, retention: RetentionPolicy) -> LogHandle {
+    LogHandle::new(None, None, config(dir, retention).with_instance(name))
+}
+
+fn assert_collision(handle: &LogHandle) {
+    let error = handle.retention_error().expect("retention stopped");
     assert!(
         error.contains("bug-a")
             && error.contains("bug:a")
@@ -1079,6 +1054,119 @@ fn folded_instance_names_are_refused_before_records_can_collide() {
             && error.contains("choose a different instance name"),
         "{error}"
     );
+}
+
+#[test]
+fn folded_instances_open_and_write_without_retention() {
+    let dir = Scratch::new("folded-no-record");
+    for (i, name) in ["bug:a", "bug-a"].into_iter().enumerate() {
+        let handle = folded_log(dir.path(), name, RetentionPolicy::default());
+        let t = T0 + i as u64 * 100_000;
+        handle.open(Vocabulary::shared_builtin(), at(t)).unwrap();
+        assert!(handle.write(msg(t + 1)).unwrap().is_some());
+        handle.rotate(at(t + 10_000)).unwrap();
+        handle.close(at(t + 20_000)).unwrap();
+    }
+    assert_eq!(files(dir.path(), "log").len(), 4);
+    assert!(!record_path(dir.path(), "bug-a").exists());
+}
+
+#[test]
+fn folded_instances_stop_a_normal_pass_before_the_tombstone() {
+    let dir = Scratch::new("folded-normal");
+    let archive = Scratch::new("folded-normal-archive");
+    let handle = folded_log(
+        dir.path(),
+        "bug:a",
+        RetentionPolicy {
+            max_segments: Some(1),
+            ..policy(archive.path())
+        },
+    );
+    handle.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+    handle.rotate(at(T0 + 10_000)).unwrap();
+    assert_eq!(handle.retention_error(), None);
+    // Restore a closed segment between passes. Simultaneous writers sharing
+    // a lock would get distinct names.
+    let restored = Scratch::new("restored");
+    let other = folded_log(restored.path(), "bug-a", RetentionPolicy::default());
+    other
+        .open(Vocabulary::shared_builtin(), at(T0 + 15_000))
+        .unwrap();
+    other.close(at(T0 + 16_000)).unwrap();
+    let path = files(restored.path(), "log").remove(0);
+    std::fs::rename(&path, dir.path().join(path.file_name().unwrap())).unwrap();
+    let before = files(dir.path(), "log");
+    handle.rotate(at(T0 + 20_000)).unwrap();
+    assert_collision(&handle);
+    assert!(before.iter().all(|p| p.exists()));
+    assert!(files(archive.path(), "log").is_empty());
+    assert_eq!(tombstones(dir.path()), 0);
+    assert!(!record_path(dir.path(), "bug-a").exists());
+    assert!(handle.write(msg(T0 + 21_000)).unwrap().is_some());
+    handle.close(at(T0 + 22_000)).unwrap();
+}
+
+#[test]
+fn folded_instances_stop_recovery_before_append_or_move() {
+    for recorded in [false, true] {
+        let dir = Scratch::new("folded-recover");
+        let archive = Scratch::new("folded-recover-archive");
+        let target = archive.path().join("blocked");
+        std::fs::write(&target, b"blocked").unwrap();
+        let p = RetentionPolicy {
+            max_segments: Some(1),
+            ..policy(&target)
+        };
+        let handle = folded_log(dir.path(), "bug:a", p);
+        handle.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+        handle.rotate(at(T0 + 10_000)).unwrap();
+        handle.rotate(at(T0 + 20_000)).unwrap();
+        handle.close(at(T0 + 21_000)).unwrap();
+        let record = record_path(dir.path(), "bug:a");
+        let original = std::fs::read(&record).unwrap();
+        assert_eq!(tombstones(dir.path()), 1);
+        if !recorded {
+            std::fs::remove_file(&record).unwrap();
+        }
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let other = folded_log(dir.path(), "bug-a", RetentionPolicy::default());
+        other
+            .open(Vocabulary::shared_builtin(), at(T0 + 25_000))
+            .unwrap();
+        other.close(at(T0 + 26_000)).unwrap();
+        let before = files(dir.path(), "log");
+        handle
+            .open(Vocabulary::shared_builtin(), at(T0 + 30_000))
+            .unwrap();
+        assert_collision(&handle);
+        assert!(before.iter().all(|p| p.exists()));
+        assert!(files(&target, "log").is_empty());
+        assert_eq!(tombstones(dir.path()), 1);
+        assert_eq!(std::fs::read(&record).ok(), recorded.then_some(original));
+        assert!(handle.write(msg(T0 + 31_000)).unwrap().is_some());
+        handle.close(at(T0 + 32_000)).unwrap();
+    }
+}
+
+#[test]
+fn folded_instance_stops_retention_when_only_the_old_record_remains() {
+    let dir = Scratch::new("folded-record-only");
+    let archive = Scratch::new("folded-record-only-archive");
+    let first = Arc::new(folded_log(
+        dir.path(),
+        "bug:a",
+        RetentionPolicy {
+            max_segments: Some(1),
+            ..policy(archive.path())
+        },
+    ));
+    first.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
+    for i in 1..=3 {
+        first.rotate(at(T0 + i * 10_000)).unwrap();
+    }
+    first.close(at(T0 + 40_000)).unwrap();
     let report = issue(
         &first,
         VERIFY_IRI,
@@ -1089,81 +1177,107 @@ fn folded_instance_names_are_refused_before_records_can_collide() {
         report.contains("2 segments of urn:ikigai:instance:bug:a were moved out"),
         "{report}"
     );
-}
-
-#[test]
-fn folded_instance_is_refused_when_only_the_old_record_remains() {
-    let dir = Scratch::new("folded-record-only");
-    let archive = Scratch::new("folded-record-only-archive");
-    let p = RetentionPolicy {
-        max_segments: Some(1),
-        ..policy(archive.path())
-    };
-    let cfg = LogConfig::default()
-        .with_instance("bug:a")
-        .with_destination(Destination::File)
-        .with_directory(dir.path())
-        .with_retention(p);
-    let first = LogHandle::new(None, None, cfg);
-    first.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
-    for i in 1..=3 {
-        first.rotate(at(T0 + i * 10_000)).unwrap();
-    }
-    first.close(at(T0 + 40_000)).unwrap();
+    let record = record_path(dir.path(), "bug:a");
+    let original = std::fs::read(&record).unwrap();
     for path in files(dir.path(), "log") {
         std::fs::remove_file(path).unwrap();
     }
-    let second = LogHandle::new(
-        None,
-        None,
-        LogConfig::default()
-            .with_instance("bug-a")
-            .with_destination(Destination::File)
-            .with_directory(dir.path()),
-    );
-    let error = second
+    let second = folded_log(dir.path(), "bug-a", RetentionPolicy::default());
+    second
         .open(Vocabulary::shared_builtin(), at(T0 + 100_000))
-        .unwrap_err()
-        .to_string();
+        .unwrap();
+    assert_collision(&second);
+    assert!(second.write(msg(T0 + 100_001)).unwrap().is_some());
+    assert_eq!(std::fs::read(record).unwrap(), original);
+}
+
+fn damaged_header(bytes: &[u8]) {
+    let dir = Scratch::new("damaged-header");
+    let archive = Scratch::new("damaged-header-archive");
+    build(dir.path(), RetentionPolicy::default(), 0)
+        .close(at(T0 + 1))
+        .unwrap();
+    let bad = dir.path().join("bug-ret-2023-11-14T22-13-25Z.log");
+    std::fs::write(&bad, bytes).unwrap();
+    let handle = LogHandle::new(
+        None,
+        None,
+        config(
+            dir.path(),
+            RetentionPolicy {
+                max_segments: Some(1),
+                ..policy(archive.path())
+            },
+        ),
+    );
+    handle
+        .open(Vocabulary::shared_builtin(), at(T0 + 10_000))
+        .unwrap();
+    assert!(handle.write(msg(T0 + 11_000)).unwrap().is_some());
+    handle.rotate(at(T0 + 20_000)).unwrap();
+    assert_eq!(handle.retention_error(), None);
+    handle.close(at(T0 + 21_000)).unwrap();
+    assert_eq!(std::fs::read(bad).unwrap(), bytes);
+    assert_eq!(files(archive.path(), "log").len(), 1);
+    assert!(verify(dir.path()).contains("BROKEN"));
+}
+
+#[test]
+fn damaged_header_empty() {
+    damaged_header(b"");
+}
+#[test]
+fn damaged_header_partial() {
+    damaged_header(b"@name urn:log:bug:ret:2023-11");
+}
+#[test]
+fn damaged_header_zero_bytes() {
+    damaged_header(&[0; 4096]);
+}
+
+#[test]
+fn damaged_header_error_is_short() {
+    let dir = Scratch::new("short-error");
+    std::fs::write(
+        dir.path().join("bug-ret-2023-11-14T22-13-25Z.log"),
+        [0; 4096],
+    )
+    .unwrap();
+    let report = verify(dir.path());
+    let error = report
+        .lines()
+        .find(|l| l.contains("bad timestamp"))
+        .unwrap();
     assert!(
-        error.contains("bug-a")
-            && error.contains("bug:a")
-            && error.contains("choose a different instance name"),
-        "{error}"
+        error.len() < 160 && error.contains("cut"),
+        "error length {}",
+        error.len()
     );
 }
 
 #[test]
-fn folded_instance_is_refused_even_before_any_record_exists() {
-    let dir = Scratch::new("folded-no-record");
-    let first = LogHandle::new(
-        None,
-        None,
-        LogConfig::default()
-            .with_instance("bug:a")
-            .with_destination(Destination::File)
-            .with_directory(dir.path()),
+fn unreadable_record_stops_retention_but_writing_continues() {
+    let dir = Scratch::new("unreadable-record");
+    let archive = Scratch::new("unreadable-record-archive");
+    let record = record_path(dir.path(), "bug:ret");
+    std::fs::create_dir(&record).unwrap();
+    let reason = std::fs::read(&record).unwrap_err().to_string();
+    let handle = build(
+        dir.path(),
+        RetentionPolicy {
+            max_segments: Some(1),
+            ..policy(archive.path())
+        },
+        2,
     );
-    first.open(Vocabulary::shared_builtin(), at(T0)).unwrap();
-    first.close(at(T0 + 10_000)).unwrap();
-    let second = LogHandle::new(
-        None,
-        None,
-        LogConfig::default()
-            .with_instance("bug-a")
-            .with_destination(Destination::File)
-            .with_directory(dir.path()),
-    );
-    let error = second
-        .open(Vocabulary::shared_builtin(), at(T0 + 20_000))
-        .unwrap_err()
-        .to_string();
+    let error = handle.retention_error().unwrap();
     assert!(
-        error.contains("bug-a")
-            && error.contains("bug:a")
-            && error.contains("choose a different instance name"),
+        error.contains(&reason) && error.contains("record"),
         "{error}"
     );
+    assert_eq!(tombstones(dir.path()), 0);
+    assert!(files(archive.path(), "log").is_empty());
+    assert!(handle.write(msg(T0 + 21_000)).unwrap().is_some());
 }
 
 // ---- second rework of PR 69 ----------------------------------------------
