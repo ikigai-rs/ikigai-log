@@ -873,7 +873,7 @@ mod native {
         let mut found = Vec::new();
         for entry in entries {
             let path = entry.map_err(failed)?.path();
-            if !path.extension().is_some_and(|e| e == "log") {
+            if path.extension().is_none_or(|e| e != "log") {
                 continue;
             }
             count!(HEADERS);
